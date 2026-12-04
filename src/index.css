@@ -1,0 +1,496 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  --app-accent: #2563eb;
+  --app-accent-hover: #1d4ed8;
+  --app-accent-soft: #eff6ff;
+  --app-accent-soft-border: #bfdbfe;
+  --app-accent-soft-text: #1d4ed8;
+  --app-sidebar-bg: #0f172a;
+  --app-sidebar-border: #1e293b;
+  --app-sidebar-text: #f1f5f9;
+  --app-sidebar-muted: #94a3b8;
+  --app-sidebar-hover: #1e293b;
+  --app-sidebar-brand-bg: #2563eb;
+}
+
+:root[data-accent="blu"] {
+  --app-accent: #2563eb;
+  --app-accent-hover: #1d4ed8;
+  --app-accent-soft: #eff6ff;
+  --app-accent-soft-border: #bfdbfe;
+  --app-accent-soft-text: #1d4ed8;
+}
+
+:root[data-accent="smeraldo"] {
+  --app-accent: #059669;
+  --app-accent-hover: #047857;
+  --app-accent-soft: #ecfdf5;
+  --app-accent-soft-border: #a7f3d0;
+  --app-accent-soft-text: #047857;
+}
+
+:root[data-accent="indaco"] {
+  --app-accent: #4f46e5;
+  --app-accent-hover: #4338ca;
+  --app-accent-soft: #eef2ff;
+  --app-accent-soft-border: #c7d2fe;
+  --app-accent-soft-text: #4338ca;
+}
+
+:root[data-accent="ambra"] {
+  --app-accent: #d97706;
+  --app-accent-hover: #b45309;
+  --app-accent-soft: #fffbeb;
+  --app-accent-soft-border: #fde68a;
+  --app-accent-soft-text: #b45309;
+}
+
+:root[data-accent="rubino"] {
+  --app-accent: #be123c;
+  --app-accent-hover: #9f1239;
+  --app-accent-soft: #fff1f2;
+  --app-accent-soft-border: #fecdd3;
+  --app-accent-soft-text: #be123c;
+}
+
+:root[data-accent="grafite"] {
+  --app-accent: #334155;
+  --app-accent-hover: #1e293b;
+  --app-accent-soft: #f1f5f9;
+  --app-accent-soft-border: #cbd5e1;
+  --app-accent-soft-text: #1e293b;
+}
+
+/* Dark mode soft-accent adjustments for high-contrast readability */
+:root.dark[data-accent="blu"] {
+  --app-accent: #3b82f6;
+  --app-accent-hover: #2563eb;
+  --app-accent-soft: rgba(59, 130, 246, 0.16);
+  --app-accent-soft-border: rgba(59, 130, 246, 0.35);
+  --app-accent-soft-text: #93c5fd;
+}
+
+:root.dark[data-accent="smeraldo"] {
+  --app-accent: #10b981;
+  --app-accent-hover: #059669;
+  --app-accent-soft: rgba(16, 185, 129, 0.16);
+  --app-accent-soft-border: rgba(16, 185, 129, 0.35);
+  --app-accent-soft-text: #6ee7b7;
+}
+
+:root.dark[data-accent="indaco"] {
+  --app-accent: #6366f1;
+  --app-accent-hover: #4f46e5;
+  --app-accent-soft: rgba(99, 102, 241, 0.18);
+  --app-accent-soft-border: rgba(99, 102, 241, 0.38);
+  --app-accent-soft-text: #a5b4fc;
+}
+
+:root.dark[data-accent="ambra"] {
+  --app-accent: #d97706;
+  --app-accent-hover: #b45309;
+  --app-accent-soft: rgba(245, 158, 11, 0.16);
+  --app-accent-soft-border: rgba(245, 158, 11, 0.35);
+  --app-accent-soft-text: #fcd34d;
+}
+
+:root.dark[data-accent="rubino"] {
+  --app-accent: #e11d48;
+  --app-accent-hover: #be123c;
+  --app-accent-soft: rgba(225, 29, 72, 0.16);
+  --app-accent-soft-border: rgba(225, 29, 72, 0.35);
+  --app-accent-soft-text: #fda4af;
+}
+
+:root.dark[data-accent="grafite"] {
+  --app-accent: #475569;
+  --app-accent-hover: #334155;
+  --app-accent-soft: rgba(148, 163, 184, 0.16);
+  --app-accent-soft-border: rgba(148, 163, 184, 0.32);
+  --app-accent-soft-text: #e2e8f0;
+}
+
+/* Sidebar Styles */
+:root[data-sidebar="scura"] {
+  --app-sidebar-bg: #0f172a;
+  --app-sidebar-border: #1e293b;
+  --app-sidebar-text: #f1f5f9;
+  --app-sidebar-muted: #94a3b8;
+  --app-sidebar-hover: #1e293b;
+}
+
+:root[data-sidebar="chiara"] {
+  --app-sidebar-bg: #ffffff;
+  --app-sidebar-border: #e2e8f0;
+  --app-sidebar-text: #0f172a;
+  --app-sidebar-muted: #64748b;
+  --app-sidebar-hover: #f1f5f9;
+}
+
+:root.dark[data-sidebar="chiara"] {
+  --app-sidebar-bg: #0f172a;
+  --app-sidebar-border: #1e293b;
+  --app-sidebar-text: #f1f5f9;
+  --app-sidebar-muted: #94a3b8;
+  --app-sidebar-hover: #1e293b;
+}
+
+:root[data-sidebar="coordinata"][data-accent="blu"] {
+  --app-sidebar-bg: #172554;
+  --app-sidebar-border: #1e3a8a;
+  --app-sidebar-text: #eff6ff;
+  --app-sidebar-muted: #93c5fd;
+  --app-sidebar-hover: #1e3a8a;
+}
+
+:root[data-sidebar="coordinata"][data-accent="smeraldo"] {
+  --app-sidebar-bg: #022c22;
+  --app-sidebar-border: #064e3b;
+  --app-sidebar-text: #ecfdf5;
+  --app-sidebar-muted: #6ee7b7;
+  --app-sidebar-hover: #064e3b;
+}
+
+:root[data-sidebar="coordinata"][data-accent="indaco"] {
+  --app-sidebar-bg: #1e1b4b;
+  --app-sidebar-border: #312e81;
+  --app-sidebar-text: #eef2ff;
+  --app-sidebar-muted: #a5b4fc;
+  --app-sidebar-hover: #312e81;
+}
+
+:root[data-sidebar="coordinata"][data-accent="ambra"] {
+  --app-sidebar-bg: #451a03;
+  --app-sidebar-border: #78350f;
+  --app-sidebar-text: #fffbeb;
+  --app-sidebar-muted: #fcd34d;
+  --app-sidebar-hover: #78350f;
+}
+
+:root[data-sidebar="coordinata"][data-accent="rubino"] {
+  --app-sidebar-bg: #4c0519;
+  --app-sidebar-border: #881337;
+  --app-sidebar-text: #fff1f2;
+  --app-sidebar-muted: #fda4af;
+  --app-sidebar-hover: #881337;
+}
+
+:root[data-sidebar="coordinata"][data-accent="grafite"] {
+  --app-sidebar-bg: #18181b;
+  --app-sidebar-border: #27272a;
+  --app-sidebar-text: #f4f4f5;
+  --app-sidebar-muted: #a1a1aa;
+  --app-sidebar-hover: #27272a;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    background-color: #f8fafc;
+    color: #0f172a;
+  }
+
+  .dark body {
+    background-color: #020617;
+    color: #f1f5f9;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@keyframes sollecita-blink {
+  0%, 100% {
+    background-color: #dc2626;
+    border-color: #b91c1c;
+    color: #ffffff;
+    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.55);
+  }
+  50% {
+    background-color: #fee2e2;
+    border-color: #ef4444;
+    color: #b91c1c;
+    box-shadow: 0 0 0 4px rgba(239, 68, 68, 0);
+  }
+}
+
+.sollecita-flash {
+  animation: sollecita-blink 1s ease-in-out infinite;
+}
+
+@keyframes spares-orange-blink {
+  0%, 100% {
+    color: #fb923c;
+    opacity: 1;
+    text-shadow: 0 0 8px rgba(251, 146, 60, 0.45);
+  }
+  50% {
+    color: #fdba74;
+    opacity: 0.28;
+    text-shadow: none;
+  }
+}
+
+.spares-alert-flash {
+  animation: spares-orange-blink 1s ease-in-out infinite;
+}
+
+@keyframes delivery-soon-pulse {
+  0%, 100% {
+    background-color: #fef3c7;
+    border-color: #f59e0b;
+    color: #92400e;
+    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.45);
+  }
+  50% {
+    background-color: #fde68a;
+    border-color: #d97706;
+    color: #78350f;
+    box-shadow: 0 0 0 4px rgba(245, 158, 11, 0);
+  }
+}
+
+.delivery-pulse-soon {
+  animation: delivery-soon-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes delivery-today-pulse {
+  0%, 100% {
+    background-color: #ea580c;
+    border-color: #c2410c;
+    color: #ffffff;
+    box-shadow: 0 0 0 0 rgba(234, 88, 12, 0.55);
+  }
+  50% {
+    background-color: #ffedd5;
+    border-color: #f97316;
+    color: #9a3412;
+    box-shadow: 0 0 0 4px rgba(249, 115, 22, 0);
+  }
+}
+
+.delivery-pulse-today {
+  animation: delivery-today-pulse 1.35s ease-in-out infinite;
+}
+
+@keyframes delivery-overdue-pulse {
+  0%, 100% {
+    background-color: #dc2626;
+    border-color: #b91c1c;
+    color: #ffffff;
+    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.6);
+  }
+  50% {
+    background-color: #fee2e2;
+    border-color: #ef4444;
+    color: #991b1b;
+    box-shadow: 0 0 0 5px rgba(239, 68, 68, 0);
+  }
+}
+
+.delivery-pulse-overdue {
+  animation: delivery-overdue-pulse 1s ease-in-out infinite;
+}
+
+@keyframes sheet-next-pulse {
+  0%, 100% {
+    background-color: var(--app-accent);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--app-accent) 60%, transparent);
+    opacity: 1;
+  }
+  50% {
+    background-color: var(--app-accent-hover);
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--app-accent) 0%, transparent);
+    opacity: 0.7;
+  }
+}
+
+.sheet-next-blink {
+  animation: sheet-next-pulse 1.1s ease-in-out infinite;
+}
+
+/* Official Google Sign-In button styling */
+.gsi-material-button {
+  -moz-user-select: none;
+  -webkit-user-select: none;
+  -ms-user-select: none;
+  background-color: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  box-sizing: border-box;
+  color: #1e293b;
+  cursor: pointer;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  height: 40px;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  transition: background-color 150ms ease, border-color 150ms ease;
+  white-space: nowrap;
+}
+
+.gsi-material-button:hover {
+  background-color: #f8fafc;
+  border-color: #94a3b8;
+}
+
+.dark .gsi-material-button {
+  background-color: #1e293b;
+  border-color: #334155;
+  color: #f1f5f9;
+}
+
+.dark .gsi-material-button:hover {
+  background-color: #334155;
+  border-color: #475569;
+}
+
+.gsi-material-button-icon {
+  height: 18px;
+  width: 18px;
+  flex-shrink: 0;
+}
+
+/* Pulsing highlight for currently active device status in Accetta riparazione / repair sheet */
+@keyframes status-active-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 0 color-mix(in srgb, var(--status-pulse-color, var(--app-accent)) 70%, transparent),
+      0 2px 10px -1px color-mix(in srgb, var(--status-pulse-color, var(--app-accent)) 45%, transparent);
+    filter: brightness(1);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow:
+      0 0 0 6px color-mix(in srgb, var(--status-pulse-color, var(--app-accent)) 0%, transparent),
+      0 0 18px 2px color-mix(in srgb, var(--status-pulse-color, var(--app-accent)) 65%, transparent);
+    filter: brightness(1.12);
+    transform: scale(1.03);
+  }
+}
+
+.status-active-pulse {
+  animation: status-active-pulse 1.55s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-active-pulse {
+    animation: none;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-pulse-color, var(--app-accent)) 40%, transparent);
+  }
+}
+
+button:not(:disabled):not([aria-disabled="true"]):hover,
+[role="button"]:not([aria-disabled="true"]):hover,
+[role="tab"]:not(:disabled):not([aria-disabled="true"]):hover,
+a[href]:hover,
+input[type="button"]:not(:disabled):hover,
+input[type="submit"]:not(:disabled):hover {
+  cursor: pointer;
+}
+
+button:not(:disabled):not([aria-disabled="true"]):not(.status-active-pulse):not(.sollecita-flash):hover,
+[role="tab"]:not(:disabled):not([aria-disabled="true"]):hover,
+input[type="button"]:not(:disabled):hover,
+input[type="submit"]:not(:disabled):hover {
+  border-color: var(--app-accent);
+  box-shadow:
+    0 0 0 1.5px var(--app-accent),
+    0 0 0 3.5px color-mix(in srgb, var(--app-accent) 22%, transparent);
+}
+
+/* Print optimization for receipts and quotes */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 8mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  body.printing-receipt-active > *:not(.print-receipt-portal) {
+    display: none !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only-container {
+    position: static !important;
+    inset: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+  }
+
+  .a4-preview-stage,
+  .a4-normal-wrapper {
+    background: #ffffff !important;
+    border: none !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
+
+  .a4-preview-zoom-wrap {
+    width: auto !important;
+    height: auto !important;
+  }
+
+  .a4-preview-zoom-inner {
+    width: auto !important;
+    transform: none !important;
+  }
+
+  .a4-paper-frame {
+    width: 194mm !important;
+    min-height: 0 !important;
+    height: auto !important;
+    padding: 0 !important;
+    margin: 0 auto !important;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+  }
+
+  .a4-autofit-clip,
+  .a4-autofit-inner {
+    width: 194mm !important;
+    max-width: none !important;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

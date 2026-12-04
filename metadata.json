@@ -1,0 +1,6 @@
+{
+  "name": "RiparaDesk - Gestionale Riparazioni Smartphone",
+  "description": "Gestionale multi-postazione in tempo reale per centri di riparazione smartphone con schede intervento, preventivi, ricambi, rubrica clienti e sincronizzazione Google Calendar.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
