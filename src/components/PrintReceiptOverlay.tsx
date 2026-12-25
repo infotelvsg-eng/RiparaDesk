@@ -19,12 +19,25 @@ import {
   formatAcceptanceDateTime,
   formatEuro,
   getEffectiveAestheticNotes,
+  getPrintProfileForDocument,
   getReceiptConditionsForMode,
+  isValidPngSignatureDataUrl,
   resolveTechnicianSignatureForReceipt,
+  sanitizeUnlockPattern,
 } from '../../shared/logic';
-import type { Operator, RepairTicket, ShopSettings, StatusConfig } from '../../shared/types';
+import type {
+  Operator,
+  PrintProfileKey,
+  RepairTicket,
+  ShopSettings,
+  StatusConfig,
+} from '../../shared/types';
 import { api } from '../utils/api';
-import { isRunningInsideIframe, printElementViaSystemPrinter } from '../utils/printReceipt';
+import {
+  isRunningInsideIframe,
+  printElementViaSystemPrinter,
+  type ReceiptPaperFormat,
+} from '../utils/printReceipt';
 import { A4AutoFitSheet, type A4FitMetrics, type PrintPreviewZoom } from './A4AutoFitSheet';
 import { UnlockPatternThumbnail } from './UnlockPatternPad';
 
@@ -40,52 +53,71 @@ export interface ReceiptDocumentBodyProps {
   resolvedTechnicianSignature?: { signatureDataUrl: string; technicianName: string } | null;
 }
 
+export interface ThermalAcceptanceReceipt80mmBodyProps {
+  repair: RepairTicket;
+  mode?: ReceiptPrintMode;
+  settings: ShopSettings;
+  statuses: StatusConfig[];
+  operators?: Operator[];
+  currentOperator?: Operator | null;
+  resolvedTechnicianSignature?: { signatureDataUrl: string; technicianName: string } | null;
+  includeConditions?: boolean;
+}
+
 interface PrintReceiptOverlayProps {
   open: boolean;
   mode?: ReceiptPrintMode;
+  paperFormat?: ReceiptPaperFormat;
+  profileKey?: PrintProfileKey;
+  directPrintFallbackNotice?: string;
   repair: RepairTicket;
   settings: ShopSettings;
   statuses: StatusConfig[];
   operators?: Operator[];
   currentOperator?: Operator | null;
+  deliveryHandoverFlow?: boolean;
+  onDeliveryPrintCompleted?: () => void;
   onClose: () => void;
 }
 
 function CompactReceiptBarcode({
   ticketNumber,
-  widthClass = 'w-[154px]',
+  widthClass = 'w-[260px]',
+  testId,
 }: {
   ticketNumber: string;
   widthClass?: string;
+  testId?: string;
 }) {
   const encoded = useMemo(() => encodeCode128B(ticketNumber), [ticketNumber]);
   if (encoded.bars.length === 0) return null;
 
   return (
     <div
-      className={`inline-flex flex-col items-center rounded border border-slate-300 bg-white px-2 py-1 ${widthClass}`}
+      data-testid={testId}
+      className={`inline-flex flex-col items-center rounded border border-slate-300 bg-white px-3 py-1.5 ${widthClass}`}
     >
       <svg
         role="img"
         aria-label={`Barcode Code 128 per ${encoded.encodedText}`}
-        viewBox={`0 0 ${encoded.totalModules} 26`}
+        viewBox={`0 0 ${encoded.totalModules} 38`}
         preserveAspectRatio="none"
         shapeRendering="crispEdges"
-        className="h-[24px] w-full"
+        className="h-[38px] w-full"
       >
-        <rect x="0" y="0" width={encoded.totalModules} height="26" fill="#FFFFFF" />
+        <rect x="0" y="0" width={encoded.totalModules} height="38" fill="#FFFFFF" />
         {encoded.bars.map((bar, index) => (
           <rect
             key={`${bar.x}-${index}`}
             x={bar.x}
             y="0"
             width={bar.width}
-            height="26"
+            height="38"
             fill="#000000"
           />
         ))}
       </svg>
-      <span className="mt-1 font-mono text-[11px] font-bold leading-none tracking-[0.12em] text-slate-950">
+      <span className="mt-1 font-mono text-[11px] font-bold leading-none tracking-[0.14em] text-black">
         {encoded.encodedText}
       </span>
     </div>
@@ -127,9 +159,7 @@ export function ReceiptDocumentBody({
   const customerFullName = `${repair.customerLastName} ${repair.customerFirstName}`.trim() || '—';
   const deviceLabel = `${repair.brand} ${repair.model}`.trim() || '—';
   const warrantyLabels = getWarrantyBadges(repair);
-  const hasValidSignature = Boolean(
-    repair.customerSignature && repair.customerSignature.startsWith('data:image/png;base64,')
-  );
+  const hasValidSignature = isValidPngSignatureDataUrl(repair.customerSignature);
   const technicianSignature =
     resolvedTechnicianSignature !== undefined
       ? resolvedTechnicianSignature
@@ -168,21 +198,22 @@ export function ReceiptDocumentBody({
                     </span>
                   </div>
 
-                  <div className="mt-1.5 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
+                  <div className="mt-1.5 space-y-1.5">
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
                       <p className="font-mono text-xl font-extrabold leading-tight text-slate-950">
                         {repair.ticketNumber}
-                      </p>
-                      <p className="mt-0.5 text-[12.5px] text-slate-900">
-                        Data: <strong className="font-bold text-slate-950">{acceptanceDateTime}</strong>
                       </p>
                       <p className="text-[12.5px] font-bold text-slate-950">
                         Stato: {currentStatus}
                       </p>
                     </div>
+                    <p className="text-[12.5px] text-slate-900">
+                      Data: <strong className="font-bold text-slate-950">{acceptanceDateTime}</strong>
+                    </p>
                     <CompactReceiptBarcode
                       ticketNumber={repair.ticketNumber}
-                      widthClass="w-[144px] shrink-0"
+                      widthClass="w-full max-w-[260px]"
+                      testId="acceptance-lab-barcode"
                     />
                   </div>
                 </div>
@@ -215,12 +246,6 @@ export function ReceiptDocumentBody({
                       <p className="break-all">
                         <span className="font-semibold text-slate-700">Email:</span>{' '}
                         {repair.customerEmail}
-                      </p>
-                    )}
-                    {repair.customerNotes && (
-                      <p className="text-[12.5px] text-slate-900">
-                        <span className="font-semibold text-slate-700">Note:</span>{' '}
-                        {repair.customerNotes}
                       </p>
                     )}
                   </div>
@@ -290,13 +315,18 @@ export function ReceiptDocumentBody({
                     </div>
                   )}
 
-                  {(repair.entryDate || repair.estimatedDeliveryDate) && (
+                  {(repair.entryDate || repair.estimatedDeliveryDate || repair.estimatedDeliveryTime) && (
                     <p className="font-mono text-[12.5px] font-medium text-slate-900">
-                      {repair.entryDate ? `Ingresso: ${repair.entryDate}` : ''}
-                      {repair.entryDate && repair.estimatedDeliveryDate ? ' · ' : ''}
-                      {repair.estimatedDeliveryDate
-                        ? `Consegna prevista: ${repair.estimatedDeliveryDate}`
-                        : ''}
+                      {[
+                        repair.entryDate ? `Ingresso: ${repair.entryDate}` : '',
+                        repair.estimatedDeliveryDate
+                          ? `Consegna prevista: ${repair.estimatedDeliveryDate}${repair.estimatedDeliveryTime ? ` ore ${repair.estimatedDeliveryTime}` : ''}`
+                          : repair.estimatedDeliveryTime
+                            ? `Orario consegna: ${repair.estimatedDeliveryTime}`
+                            : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </p>
                   )}
                 </div>
@@ -392,8 +422,12 @@ export function ReceiptDocumentBody({
                 <p className="mt-0.5 font-mono text-xl font-extrabold leading-tight text-slate-950">
                   {repair.ticketNumber}
                 </p>
-                <div className="mt-1 flex justify-end">
-                  <CompactReceiptBarcode ticketNumber={repair.ticketNumber} widthClass="w-[144px]" />
+                <div className="mt-1.5 flex justify-end">
+                  <CompactReceiptBarcode
+                    ticketNumber={repair.ticketNumber}
+                    widthClass="w-[260px]"
+                    testId="acceptance-customer-barcode"
+                  />
                 </div>
                 <p className="mt-1 text-[12.5px] text-slate-900">
                   Data: <strong className="font-semibold text-slate-950">{acceptanceDateTime}</strong>
@@ -438,18 +472,16 @@ export function ReceiptDocumentBody({
                     {repair.customerEmail}
                   </p>
                 )}
-                {repair.estimatedDeliveryDate && (
+                {(repair.estimatedDeliveryDate || repair.estimatedDeliveryTime) && (
                   <p className="font-mono text-[13px] text-slate-950">
                     <span className="font-sans font-semibold text-slate-700">
-                      Consegna prevista:
+                      {repair.estimatedDeliveryDate ? 'Consegna prevista:' : 'Orario consegna:'}
                     </span>{' '}
-                    <strong>{repair.estimatedDeliveryDate}</strong>
-                  </p>
-                )}
-                {repair.customerNotes && (
-                  <p className="sm:col-span-2 print:col-span-2 text-[12.5px] text-slate-900">
-                    <span className="font-semibold text-slate-700">Note:</span>{' '}
-                    {repair.customerNotes}
+                    <strong>
+                      {repair.estimatedDeliveryDate
+                        ? `${repair.estimatedDeliveryDate}${repair.estimatedDeliveryTime ? ` · ore ${repair.estimatedDeliveryTime}` : ''}`
+                        : repair.estimatedDeliveryTime}
+                    </strong>
                   </p>
                 )}
               </div>
@@ -468,6 +500,15 @@ export function ReceiptDocumentBody({
                   </span>
                 )}
               </div>
+
+              {(repair.quoteDescription || '').trim() && (
+                <p className="mt-1 text-[12.5px] leading-snug text-slate-800">
+                  Descrizione preventivo:{' '}
+                  <strong className="font-bold text-slate-950">
+                    {repair.quoteDescription}
+                  </strong>
+                </p>
+              )}
 
               {repair.costItems.length > 0 ? (
                 <>
@@ -531,7 +572,11 @@ export function ReceiptDocumentBody({
                       <div className="flex justify-between border-t border-slate-400 pt-1 text-[15px] font-extrabold text-slate-950">
                         <span>
                           Totale preventivo IVA inclusa
-                          {repair.quoteConfirmed ? ' (Confermato)' : ''}
+                          {repair.quoteConfirmed
+                            ? ' (Accettato)'
+                            : repair.quoteRejected
+                              ? ' (Rifiutato)'
+                              : ''}
                         </span>
                         <span className="font-mono tabular-nums">
                           {formatEuro(totals.totalGross)}
@@ -560,7 +605,12 @@ export function ReceiptDocumentBody({
                 <div className="mt-1.5 flex flex-wrap items-center justify-between gap-3 rounded bg-slate-100/80 px-3 py-2 text-[13.5px]">
                   <div>
                     <span className="font-bold text-slate-950">
-                      Importo preventivo{repair.quoteConfirmed ? ' (Confermato)' : ''}
+                      Importo preventivo
+                      {repair.quoteConfirmed
+                        ? ' (Accettato)'
+                        : repair.quoteRejected
+                          ? ' (Rifiutato)'
+                          : ''}
                     </span>
                     <span className="ml-2 font-mono text-base font-extrabold tabular-nums text-slate-950">
                       {formatEuro(repair.quoteAmount ?? 0)}
@@ -707,7 +757,14 @@ export function ReceiptDocumentBody({
               <p className="mt-0.5 font-mono text-2xl font-extrabold text-slate-950">
                 {repair.ticketNumber}
               </p>
-              <p className="mt-1 text-[13px] text-slate-900">
+              <div className="mt-1.5 flex justify-end">
+                <CompactReceiptBarcode
+                  ticketNumber={repair.ticketNumber}
+                  widthClass="w-[260px]"
+                  testId="delivery-receipt-barcode"
+                />
+              </div>
+              <p className="mt-1.5 text-[13px] text-slate-900">
                 Consegna: <strong className="font-semibold">{new Date().toLocaleString('it-IT')}</strong>
               </p>
               <p className="text-[13.5px] font-bold text-slate-950">Stato: {currentStatus}</p>
@@ -736,11 +793,6 @@ export function ReceiptDocumentBody({
                 <span className="font-semibold text-slate-700">Email:</span>{' '}
                 {repair.customerEmail || '—'}
               </p>
-              {repair.customerNotes && (
-                <p className="mt-1 text-[13px] text-slate-900">
-                  <span className="font-semibold text-slate-700">Note:</span> {repair.customerNotes}
-                </p>
-              )}
             </div>
 
             <div className="rounded-lg border border-slate-300 p-3.5">
@@ -769,13 +821,18 @@ export function ReceiptDocumentBody({
                   <strong className="font-semibold text-slate-950">{repair.reportedIssue}</strong>
                 </p>
               )}
-              {(repair.entryDate || repair.estimatedDeliveryDate) && (
+              {(repair.entryDate || repair.estimatedDeliveryDate || repair.estimatedDeliveryTime) && (
                 <p className="mt-1 font-mono text-[13px] text-slate-900">
-                  {repair.entryDate ? `Ingresso: ${repair.entryDate}` : ''}
-                  {repair.entryDate && repair.estimatedDeliveryDate ? ' · ' : ''}
-                  {repair.estimatedDeliveryDate
-                    ? `Consegna prevista: ${repair.estimatedDeliveryDate}`
-                    : ''}
+                  {[
+                    repair.entryDate ? `Ingresso: ${repair.entryDate}` : '',
+                    repair.estimatedDeliveryDate
+                      ? `Consegna prevista: ${repair.estimatedDeliveryDate}${repair.estimatedDeliveryTime ? ` · ore ${repair.estimatedDeliveryTime}` : ''}`
+                      : repair.estimatedDeliveryTime
+                        ? `Orario consegna: ${repair.estimatedDeliveryTime}`
+                        : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </p>
               )}
             </div>
@@ -931,45 +988,426 @@ export function ReceiptDocumentBody({
   );
 }
 
+function formatReceiptIsoDate(value?: string): string {
+  const trimmed = (value || '').trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return trimmed;
+  return `${match[3]}/${match[2]}/${match[1]}`;
+}
+
+export function ThermalAcceptanceReceipt80mmBody({
+  repair,
+  mode = 'accettazione',
+  settings,
+  statuses,
+  operators = [],
+  currentOperator = null,
+  resolvedTechnicianSignature,
+  includeConditions = true,
+}: ThermalAcceptanceReceipt80mmBodyProps) {
+  const isDelivery = mode === 'consegna';
+  const totals = calculateRepairTotals(
+    repair.costItems,
+    repair.vatRate,
+    repair.pricesIncludeVat,
+    repair.repairDiscount ?? 0
+  );
+  const currentStatus = statuses.find((s) => s.id === repair.statusId)?.label || repair.statusId;
+  const activeConditions = getReceiptConditionsForMode(settings, mode);
+  const acceptanceDateTime = formatAcceptanceDateTime(repair.createdAt);
+  const customerFullName = `${repair.customerLastName} ${repair.customerFirstName}`.trim() || '—';
+  const deviceLabel = `${repair.brand} ${repair.model}`.trim() || '—';
+  const hasValidSignature = isValidPngSignatureDataUrl(repair.customerSignature);
+  const technicianSignature =
+    resolvedTechnicianSignature !== undefined
+      ? resolvedTechnicianSignature
+      : resolveTechnicianSignatureForReceipt(repair, operators, currentOperator, settings);
+  const quoteBaseAmount = repair.costItems.length > 0 ? totals.totalGross : (repair.quoteAmount ?? 0);
+  const formattedDeliveryDate = formatReceiptIsoDate(repair.estimatedDeliveryDate);
+  const hasDeliveryEstimate = Boolean(formattedDeliveryDate || repair.estimatedDeliveryTime);
+  const quoteDecisionLabel = repair.quoteConfirmed
+    ? 'Accettato'
+    : repair.quoteRejected
+      ? 'Rifiutato'
+      : quoteBaseAmount > 0
+        ? 'Da confermare'
+        : '';
+  const cleanUnlockPattern = sanitizeUnlockPattern(repair.unlockPattern);
+  const hasPattern = cleanUnlockPattern.length >= 2;
+
+  return (
+    <div
+      data-testid="acceptance-receipt-thermal-80mm"
+      className="mx-auto w-full max-w-[77mm] bg-white text-[11px] leading-[1.3] text-black font-sans"
+    >
+      {/* Intestazione Negozio */}
+      <div className="text-center pb-1.5 border-b border-dashed border-black">
+        {settings.shopLogo && (
+          <img
+            src={settings.shopLogo}
+            alt={`Logo ${settings.shopName || 'Centro Assistenza'}`}
+            referrerPolicy="no-referrer"
+            className="mx-auto mb-1 max-h-10 max-w-[52mm] object-contain"
+          />
+        )}
+        <p className="text-[14px] font-extrabold uppercase tracking-tight leading-tight text-black">
+          {settings.shopName || 'Centro Assistenza'}
+        </p>
+        {settings.shopAddress && (
+          <p className="mt-0.5 text-[10px] leading-tight text-black">{settings.shopAddress}</p>
+        )}
+        {(settings.shopPhone || settings.shopEmail) && (
+          <p className="mt-0.5 text-[10px] leading-tight text-black">
+            {[settings.shopPhone ? `Tel. ${settings.shopPhone}` : '', settings.shopEmail]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
+        )}
+        {settings.shopVatNumber && (
+          <p className="mt-0.5 font-mono text-[9.5px] leading-tight text-black">
+            P.IVA: {settings.shopVatNumber}
+          </p>
+        )}
+        {settings.shopOpeningHours && (
+          <p className="mt-0.5 text-[9.5px] leading-tight text-black">
+            Orari: {settings.shopOpeningHours}
+          </p>
+        )}
+      </div>
+
+      {/* Titolo + Numero Scheda + Barcode */}
+      <div className="py-1.5 border-b border-dashed border-black text-center">
+        <div className="bg-black text-white py-0.5 px-1 text-[11px] font-extrabold uppercase tracking-wider">
+          {isDelivery ? 'Ricevuta di Consegna' : 'Ricevuta Accettazione'}
+        </div>
+        <p className="mt-1 font-mono text-[18px] font-extrabold leading-none tracking-tight text-black">
+          {repair.ticketNumber}
+        </p>
+        <p className="mt-0.5 text-[10px] font-semibold text-black">
+          {acceptanceDateTime} · {currentStatus}
+        </p>
+        <div className="mt-1.5 flex justify-center">
+          <CompactReceiptBarcode
+            ticketNumber={repair.ticketNumber}
+            widthClass="w-full max-w-[66mm] border-black px-2 py-1"
+            testId="thermal-acceptance-barcode"
+          />
+        </div>
+      </div>
+
+      {/* Dati Cliente */}
+      <div className="py-1.5 border-b border-dashed border-black space-y-0.5">
+        <p className="text-[9.5px] font-extrabold uppercase tracking-wider text-black">Cliente</p>
+        <p className="text-[12px] font-extrabold leading-tight text-black">{customerFullName}</p>
+        <p className="font-mono text-[11px] font-bold text-black">
+          Tel: {repair.customerPhone || '—'}
+          {repair.customerPhone2 ? ` / ${repair.customerPhone2}` : ''}
+        </p>
+        {repair.customerEmail && (
+          <p className="text-[10px] break-all text-black">Email: {repair.customerEmail}</p>
+        )}
+      </div>
+
+      {/* Dispositivo e Guasto */}
+      <div className="py-1.5 border-b border-dashed border-black space-y-1">
+        <p className="text-[9.5px] font-extrabold uppercase tracking-wider text-black">
+          Dispositivo
+        </p>
+        <p className="text-[12px] font-extrabold leading-tight text-black">
+          {repair.deviceType ? `${repair.deviceType} · ` : ''}
+          {deviceLabel}
+        </p>
+        {repair.imeiOrSerial && (
+          <p className="font-mono text-[10px] font-semibold text-black break-all">
+            IMEI/SN: {repair.imeiOrSerial}
+          </p>
+        )}
+        {repair.unlockCodePrivacy ? (
+          <p className="text-[10px] text-black">
+            <strong>PIN/Codice:</strong> Non fornito (Privacy)
+          </p>
+        ) : repair.unlockCode ? (
+          <p className="font-mono text-[10px] text-black">
+            <strong className="font-sans">PIN/Codice:</strong> {repair.unlockCode}
+          </p>
+        ) : null}
+        {hasPattern && !repair.unlockCodePrivacy && (
+          <div className="pt-0.5 flex items-center gap-2">
+            <span className="text-[10px] font-bold text-black">Segno sblocco:</span>
+            <UnlockPatternThumbnail value={repair.unlockPattern} size={46} variant="print" />
+          </div>
+        )}
+        {repair.reportedIssue && (
+          <div className="mt-1 border border-black px-1.5 py-1">
+            <p className="text-[9px] font-extrabold uppercase tracking-wider text-black">
+              Difetto dichiarato
+            </p>
+            <p className="mt-0.5 text-[11px] font-semibold leading-snug text-black whitespace-pre-wrap">
+              {repair.reportedIssue}
+            </p>
+          </div>
+        )}
+        {repair.repairNotes && (
+          <p className="text-[10px] leading-snug text-black">
+            <strong>Intervento/Note:</strong> {repair.repairNotes}
+          </p>
+        )}
+      </div>
+
+      {/* Preventivo e Consegna */}
+      {(quoteBaseAmount > 0 ||
+        Boolean((repair.quoteDescription || '').trim()) ||
+        quoteDecisionLabel ||
+        hasDeliveryEstimate ||
+        (repair.depositAmount ?? 0) > 0) && (
+        <div className="py-1.5 border-b border-dashed border-black space-y-0.5">
+          {(repair.quoteDescription || '').trim() && (
+            <p className="text-[10px] leading-snug text-black">
+              <strong>Prev.:</strong> {repair.quoteDescription}
+            </p>
+          )}
+          {(quoteBaseAmount > 0 || quoteDecisionLabel) && (
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[10.5px] font-bold uppercase text-black">Preventivo:</span>
+              <span className="font-mono text-[12px] font-extrabold text-black">
+                {quoteBaseAmount > 0 ? formatEuro(quoteBaseAmount) : '—'}
+                {quoteDecisionLabel ? ` (${quoteDecisionLabel})` : ''}
+              </span>
+            </div>
+          )}
+          {(repair.depositAmount ?? 0) > 0 && (
+            <div className="flex items-baseline justify-between gap-2 text-[10.5px]">
+              <span className="font-semibold text-black">Acconto versato:</span>
+              <span className="font-mono font-bold text-black">
+                {formatEuro(repair.depositAmount ?? 0)}
+              </span>
+            </div>
+          )}
+          {hasDeliveryEstimate && (
+            <div className="flex items-baseline justify-between gap-2 text-[10.5px]">
+              <span className="font-semibold text-black">Consegna stimata:</span>
+              <span className="font-mono font-bold text-black">
+                {[
+                  formattedDeliveryDate,
+                  repair.estimatedDeliveryTime ? `ore ${repair.estimatedDeliveryTime}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Condizioni di accettazione compatte */}
+      {includeConditions && activeConditions.length > 0 && (
+        <div className="py-1.5 border-b border-dashed border-black space-y-1">
+          <p className="text-[9px] font-extrabold uppercase tracking-wider text-black">
+            Condizioni di accettazione
+          </p>
+          {activeConditions.map((cond) => (
+            <p key={cond.id} className="text-[8.5px] leading-[1.25] text-black">
+              {cond.title ? <strong>{cond.title}: </strong> : null}
+              {cond.text}
+            </p>
+          ))}
+        </div>
+      )}
+
+      {/* Firma Cliente e Operatore */}
+      <div className="py-2 border-b border-dashed border-black space-y-2 print-avoid-break">
+        <div>
+          <p className="text-[9px] font-bold uppercase tracking-wider text-black">
+            Firma Cliente per accettazione
+          </p>
+          {hasValidSignature && repair.customerSignature ? (
+            <img
+              src={repair.customerSignature}
+              alt="Firma cliente"
+              className="mt-1 max-h-12 w-auto object-contain"
+            />
+          ) : (
+            <div className="mt-6 border-b border-black" />
+          )}
+        </div>
+        {technicianSignature?.technicianName && (
+          <p className="text-[9.5px] text-black">
+            <strong>Operatore:</strong> {technicianSignature.technicianName}
+          </p>
+        )}
+      </div>
+
+      {/* Piè di pagina */}
+      <div className="pt-1.5 pb-1 text-center space-y-0.5">
+        <p className="text-[9.5px] font-bold text-black">
+          Conservare questa ricevuta per il ritiro del dispositivo.
+        </p>
+        <p className="font-mono text-[8.5px] text-black">
+          — {repair.ticketNumber} · {settings.shopName || 'RiparaSoft'} —
+        </p>
+      </div>
+    </div>
+  );
+}
+
 export function PrintReceiptOverlay({
   open,
   mode = 'accettazione',
+  paperFormat,
+  profileKey,
+  directPrintFallbackNotice,
   repair,
   settings,
   statuses,
   operators = [],
   currentOperator = null,
+  deliveryHandoverFlow = false,
+  onDeliveryPrintCompleted,
   onClose,
 }: PrintReceiptOverlayProps) {
   const receiptRawRef = useRef<HTMLDivElement | null>(null);
+  const autoPrintTriggeredRef = useRef(false);
+  const deliveryCompletedRef = useRef(false);
+  const onDeliveryPrintCompletedRef = useRef(onDeliveryPrintCompleted);
+  onDeliveryPrintCompletedRef.current = onDeliveryPrintCompleted;
+
+  const activeProfile = useMemo(
+    () => (profileKey ? getPrintProfileForDocument(settings, profileKey) : null),
+    [profileKey, settings]
+  );
+  const effectivePaperFormat: ReceiptPaperFormat =
+    paperFormat ?? activeProfile?.paperFormat ?? 'a4';
+
   const [printing, setPrinting] = useState(false);
   const [printBlocked, setPrintBlocked] = useState(false);
   const [standalonePrintUrl, setStandalonePrintUrl] = useState<string | null>(null);
   const [creatingPrintSession, setCreatingPrintSession] = useState(false);
   const [showPrintPreview, setShowPrintPreview] = useState(false);
-  const [autoFitA4, setAutoFitA4] = useState(true);
+  const [autoFitA4, setAutoFitA4] = useState(activeProfile?.autoFitSinglePage ?? true);
+  const [includeThermalConditions, setIncludeThermalConditions] = useState(
+    activeProfile?.includeConditions ?? true
+  );
   const [previewZoom, setPreviewZoom] = useState<PrintPreviewZoom>('fit');
   const [fitMetrics, setFitMetrics] = useState<A4FitMetrics | null>(null);
   const embeddedInIframe = useMemo(() => isRunningInsideIframe(), []);
+
+  useEffect(() => {
+    if (!open || !activeProfile) return;
+    setAutoFitA4(activeProfile.autoFitSinglePage);
+    setIncludeThermalConditions(activeProfile.includeConditions);
+  }, [open, activeProfile]);
+
+  const isDelivery = mode === 'consegna';
+  const isThermal80mm = effectivePaperFormat === 'thermal80mm';
+  const documentTitle = `${
+    isDelivery
+      ? isThermal80mm
+        ? 'Ricevuta di Consegna 80mm'
+        : 'Ricevuta di Consegna'
+      : isThermal80mm
+        ? 'Ricevuta di Accettazione 80mm'
+        : 'Ricevuta di Accettazione'
+  } ${repair.ticketNumber} - ${settings.shopName}`;
 
   const handleMetricsChange = useCallback((next: A4FitMetrics) => {
     setFitMetrics(next);
   }, []);
 
+  const notifyDeliveryPrintCompleted = useCallback(() => {
+    if (!deliveryHandoverFlow || deliveryCompletedRef.current) return;
+    deliveryCompletedRef.current = true;
+    onDeliveryPrintCompletedRef.current?.();
+  }, [deliveryHandoverFlow]);
+
+  const handlePrintNow = useCallback(async () => {
+    if (printing) return;
+    setPrinting(true);
+    setPrintBlocked(false);
+    try {
+      const targetEl = receiptRawRef.current;
+      if (targetEl) {
+        const result = await printElementViaSystemPrinter(targetEl, documentTitle, {
+          autoFitA4,
+          paperFormat: effectivePaperFormat,
+          marginMm: activeProfile?.marginMm,
+          orientation: activeProfile?.orientation,
+        });
+        if (result === 'printed') {
+          notifyDeliveryPrintCompleted();
+          return;
+        }
+      }
+
+      // Secondary attempt via window.print() (protected by body.printing-receipt-active CSS)
+      let beforePrintFired = false;
+      const onBeforePrint = () => {
+        beforePrintFired = true;
+      };
+      window.addEventListener('beforeprint', onBeforePrint, { once: true });
+      const startedAt = performance.now();
+      window.focus();
+      window.print();
+      const elapsedMs = performance.now() - startedAt;
+      await new Promise<void>((resolve) => setTimeout(resolve, 160));
+      window.removeEventListener('beforeprint', onBeforePrint);
+
+      if (!beforePrintFired && elapsedMs < 60) {
+        setPrintBlocked(true);
+      } else {
+        notifyDeliveryPrintCompleted();
+      }
+    } finally {
+      setPrinting(false);
+    }
+  }, [
+    activeProfile?.marginMm,
+    activeProfile?.orientation,
+    autoFitA4,
+    documentTitle,
+    effectivePaperFormat,
+    notifyDeliveryPrintCompleted,
+    printing,
+  ]);
+
+  const handlePrintNowRef = useRef(handlePrintNow);
+  handlePrintNowRef.current = handlePrintNow;
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      autoPrintTriggeredRef.current = false;
+      deliveryCompletedRef.current = false;
+      return;
+    }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         onClose();
       }
     };
     document.body.classList.add('printing-receipt-active');
+    if (isThermal80mm) {
+      document.body.classList.add('printing-thermal-80mm');
+    }
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       document.body.classList.remove('printing-receipt-active');
+      document.body.classList.remove('printing-thermal-80mm');
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open, onClose]);
+  }, [open, onClose, isThermal80mm]);
+
+  useEffect(() => {
+    if (!open || !deliveryHandoverFlow || embeddedInIframe || autoPrintTriggeredRef.current) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (autoPrintTriggeredRef.current || !receiptRawRef.current) return;
+      autoPrintTriggeredRef.current = true;
+      void handlePrintNowRef.current();
+    }, 220);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [open, deliveryHandoverFlow, embeddedInIframe]);
 
   useEffect(() => {
     if (!open || !repair.id) {
@@ -1002,52 +1440,13 @@ export function PrintReceiptOverlay({
 
   if (!open) return null;
 
-  const isDelivery = mode === 'consegna';
-  const documentTitle = `${
-    isDelivery ? 'Ricevuta di Consegna' : 'Ricevuta di Accettazione'
-  } ${repair.ticketNumber} - ${settings.shopName}`;
-
   const effectiveStandaloneUrl = standalonePrintUrl
-    ? `${standalonePrintUrl}&autoFit=${autoFitA4 ? '1' : '0'}`
+    ? isThermal80mm
+      ? `${standalonePrintUrl}&paperFormat=thermal80mm&includeConditions=${includeThermalConditions ? '1' : '0'}`
+      : `${standalonePrintUrl}&autoFit=${autoFitA4 ? '1' : '0'}`
     : null;
 
   const scalePercent = Math.round((autoFitA4 ? (fitMetrics?.scale ?? 1) : 1) * 100);
-
-  const handlePrintNow = async () => {
-    if (printing) return;
-    setPrinting(true);
-    setPrintBlocked(false);
-    try {
-      const targetEl = receiptRawRef.current;
-      if (targetEl) {
-        const result = await printElementViaSystemPrinter(targetEl, documentTitle, {
-          autoFitA4,
-        });
-        if (result === 'printed') {
-          return;
-        }
-      }
-
-      // Secondary attempt via window.print() (protected by body.printing-receipt-active CSS)
-      let beforePrintFired = false;
-      const onBeforePrint = () => {
-        beforePrintFired = true;
-      };
-      window.addEventListener('beforeprint', onBeforePrint, { once: true });
-      const startedAt = performance.now();
-      window.focus();
-      window.print();
-      const elapsedMs = performance.now() - startedAt;
-      await new Promise<void>((resolve) => setTimeout(resolve, 160));
-      window.removeEventListener('beforeprint', onBeforePrint);
-
-      if (!beforePrintFired && elapsedMs < 60) {
-        setPrintBlocked(true);
-      }
-    } finally {
-      setPrinting(false);
-    }
-  };
 
   const overlayContent = (
     <div
@@ -1057,12 +1456,18 @@ export function PrintReceiptOverlay({
       aria-label={
         isDelivery
           ? 'Anteprima di stampa ricevuta di consegna'
-          : 'Anteprima di stampa ricevuta di accettazione A4'
+          : isThermal80mm
+            ? 'Anteprima di stampa ricevuta di accettazione 80mm'
+            : 'Anteprima di stampa ricevuta di accettazione A4'
       }
     >
       <div
         className={`mx-auto rounded-xl bg-white p-4 shadow-2xl sm:p-6 print-only-container ${
-          showPrintPreview ? 'max-w-[940px]' : 'max-w-[222mm]'
+          isThermal80mm
+            ? 'max-w-[520px]'
+            : showPrintPreview
+              ? 'max-w-[940px]'
+              : 'max-w-[222mm]'
         }`}
       >
         {/* Top Toolbar (hidden when printing) */}
@@ -1071,40 +1476,50 @@ export function PrintReceiptOverlay({
             <div>
               <h2 className="text-base font-bold text-slate-900">
                 {isDelivery
-                  ? 'Ricevuta di Consegna (A4)'
-                  : 'Ricevuta di Accettazione (A4)'}
+                  ? isThermal80mm
+                    ? 'Ricevuta di Consegna (Rotolo 80mm)'
+                    : 'Ricevuta di Consegna (A4)'
+                  : isThermal80mm
+                    ? 'Ricevuta di Accettazione (Rotolo 80mm)'
+                    : 'Ricevuta di Accettazione (A4)'}
               </h2>
               <p className="text-xs text-slate-600">
-                {isDelivery
-                  ? 'Caratteri ad alta leggibilità · Adattamento automatico su 1 foglio A4'
-                  : 'Formato A4 · Copia Laboratorio (sopra) + Copia Cliente (sotto) · Adattamento automatico a 1 foglio'}
+                {activeProfile
+                  ? `${activeProfile.printerName ? `Stampante: ${activeProfile.printerName}` : 'Stampante predefinita'} · ${isThermal80mm ? `Rotolo 80mm (margini ${activeProfile.marginMm} mm)` : `A4 ${activeProfile.orientation === 'landscape' ? 'Orizzontale' : 'Verticale'} (margini ${activeProfile.marginMm} mm)`} · ${activeProfile.copies} ${activeProfile.copies === 1 ? 'copia' : 'copie'}`
+                  : isDelivery
+                    ? 'Caratteri ad alta leggibilità · Adattamento automatico su 1 foglio A4'
+                    : isThermal80mm
+                      ? 'Carta termica a rotolo · Larghezza 80 mm · Margini minimi (1,5 mm)'
+                      : 'Formato A4 · Copia Laboratorio (sopra) + Copia Cliente (sotto) · Adattamento automatico a 1 foglio'}
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {/* Toggle Mostra anteprima di stampa */}
-              <button
-                type="button"
-                data-testid="toggle-print-preview-btn"
-                onClick={() => setShowPrintPreview((prev) => !prev)}
-                className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-semibold transition-colors ${
-                  showPrintPreview
-                    ? 'border-slate-900 bg-slate-900 text-white hover:bg-slate-800'
-                    : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
-                }`}
-              >
-                {showPrintPreview ? (
-                  <>
-                    <EyeOff className="h-4 w-4" aria-hidden="true" />
-                    <span>Chiudi anteprima di stampa</span>
-                  </>
-                ) : (
-                  <>
-                    <Eye className="h-4 w-4" aria-hidden="true" />
-                    <span>Mostra anteprima di stampa</span>
-                  </>
-                )}
-              </button>
+              {!isThermal80mm && (
+                /* Toggle Mostra anteprima di stampa */
+                <button
+                  type="button"
+                  data-testid="toggle-print-preview-btn"
+                  onClick={() => setShowPrintPreview((prev) => !prev)}
+                  className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-semibold transition-colors ${
+                    showPrintPreview
+                      ? 'border-slate-900 bg-slate-900 text-white hover:bg-slate-800'
+                      : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                  }`}
+                >
+                  {showPrintPreview ? (
+                    <>
+                      <EyeOff className="h-4 w-4" aria-hidden="true" />
+                      <span>Chiudi anteprima di stampa</span>
+                    </>
+                  ) : (
+                    <>
+                      <Eye className="h-4 w-4" aria-hidden="true" />
+                      <span>Mostra anteprima di stampa</span>
+                    </>
+                  )}
+                </button>
+              )}
 
               {embeddedInIframe && effectiveStandaloneUrl ? (
                 <a
@@ -1112,6 +1527,7 @@ export function PrintReceiptOverlay({
                   target="_blank"
                   rel="noopener noreferrer"
                   data-testid="print-receipt-now-btn"
+                  onClick={() => notifyDeliveryPrintCompleted()}
                   className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700"
                 >
                   <Printer className="h-4 w-4" aria-hidden="true" />
@@ -1145,66 +1561,124 @@ export function PrintReceiptOverlay({
             </div>
           </div>
 
-          {/* Secondary print options bar: A4 auto-fit toggle + preview zoom controls */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
-            <div className="flex flex-wrap items-center gap-2.5">
+          {deliveryHandoverFlow && (
+            <div
+              data-testid="delivery-handover-print-banner"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs text-blue-950"
+            >
+              <span className="font-medium">
+                <strong>Consegna in corso (Step 1/2):</strong> stampa la ricevuta di consegna. Al
+                termine lo stato passerà automaticamente a <strong>Consegnato</strong>.
+              </span>
+              <button
+                type="button"
+                data-testid="delivery-complete-after-print-btn"
+                onClick={notifyDeliveryPrintCompleted}
+                className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700"
+              >
+                <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Completa consegna (Consegnato)</span>
+              </button>
+            </div>
+          )}
+
+          {/* Secondary print options bar */}
+          {isThermal80mm ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
               <button
                 type="button"
                 role="switch"
-                aria-checked={autoFitA4}
-                data-testid="toggle-a4-autofit-btn"
-                onClick={() => setAutoFitA4((prev) => !prev)}
+                aria-checked={includeThermalConditions}
+                data-testid="toggle-thermal-conditions-btn"
+                onClick={() => setIncludeThermalConditions((prev) => !prev)}
                 className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-semibold transition-colors ${
-                  autoFitA4
+                  includeThermalConditions
                     ? 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700'
                     : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
                 }`}
               >
                 <Check
-                  className={`h-3.5 w-3.5 ${autoFitA4 ? 'opacity-100' : 'opacity-30'}`}
+                  className={`h-3.5 w-3.5 ${includeThermalConditions ? 'opacity-100' : 'opacity-30'}`}
                   aria-hidden="true"
                 />
-                <span>Adatta automaticamente a 1 foglio A4</span>
+                <span>Includi condizioni di accettazione</span>
               </button>
 
-              <span
-                data-testid="a4-scale-status"
-                className="inline-flex items-center gap-1 font-medium text-slate-700"
-              >
-                <Maximize2 className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                {autoFitA4
-                  ? `Foglio A4 (1 di 1) · Scala ${scalePercent}%`
-                  : 'Scala originale 100% (senza adattamento automatico)'}
+              <span className="font-mono text-[11px] font-semibold text-slate-600">
+                Rotolo 80 mm · Margini 1,5 mm
               </span>
             </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoFitA4}
+                  data-testid="toggle-a4-autofit-btn"
+                  onClick={() => setAutoFitA4((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-semibold transition-colors ${
+                    autoFitA4
+                      ? 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <Check
+                    className={`h-3.5 w-3.5 ${autoFitA4 ? 'opacity-100' : 'opacity-30'}`}
+                    aria-hidden="true"
+                  />
+                  <span>Adatta automaticamente a 1 foglio A4</span>
+                </button>
 
-            {showPrintPreview && (
-              <div className="flex items-center gap-1" role="group" aria-label="Zoom anteprima A4">
-                <span className="mr-1 text-slate-500">Zoom foglio:</span>
-                {(
-                  [
-                    { id: 'fit', label: 'Adatta' },
-                    { id: 0.85, label: '85%' },
-                    { id: 1, label: '100%' },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={String(opt.id)}
-                    type="button"
-                    onClick={() => setPreviewZoom(opt.id)}
-                    className={`rounded-md border px-2 py-1 text-xs font-semibold ${
-                      previewZoom === opt.id
-                        ? 'border-slate-900 bg-slate-900 text-white'
-                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+                <span
+                  data-testid="a4-scale-status"
+                  className="inline-flex items-center gap-1 font-medium text-slate-700"
+                >
+                  <Maximize2 className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                  {autoFitA4
+                    ? `Foglio A4 (1 di 1) · Scala ${scalePercent}%`
+                    : 'Scala originale 100% (senza adattamento automatico)'}
+                </span>
               </div>
-            )}
-          </div>
+
+              {showPrintPreview && (
+                <div className="flex items-center gap-1" role="group" aria-label="Zoom anteprima A4">
+                  <span className="mr-1 text-slate-500">Zoom foglio:</span>
+                  {(
+                    [
+                      { id: 'fit', label: 'Adatta' },
+                      { id: 0.85, label: '85%' },
+                      { id: 1, label: '100%' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={String(opt.id)}
+                      type="button"
+                      onClick={() => setPreviewZoom(opt.id)}
+                      className={`rounded-md border px-2 py-1 text-xs font-semibold ${
+                        previewZoom === opt.id
+                          ? 'border-slate-900 bg-slate-900 text-white'
+                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
+
+        {directPrintFallbackNotice && (
+          <div
+            role="status"
+            data-testid="direct-print-fallback-notice"
+            className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900 no-print"
+          >
+            {directPrintFallbackNotice}
+          </div>
+        )}
 
         {printBlocked && (
           <div
@@ -1212,7 +1686,7 @@ export function PrintReceiptOverlay({
             className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 no-print"
           >
             <span>
-              La finestra di stampa è bloccata in questo riquadro: apri il foglio A4 in una nuova
+              La finestra di stampa è bloccata in questo riquadro: apri la ricevuta in una nuova
               scheda per avviare subito la stampa sulla stampante predefinita.
             </span>
             {effectiveStandaloneUrl && (
@@ -1220,6 +1694,7 @@ export function PrintReceiptOverlay({
                 href={effectiveStandaloneUrl}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={() => notifyDeliveryPrintCompleted()}
                 className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 font-semibold text-white hover:bg-blue-700"
               >
                 <Printer className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1230,22 +1705,43 @@ export function PrintReceiptOverlay({
           </div>
         )}
 
-        <A4AutoFitSheet
-          autoFit={autoFitA4}
-          showPrintPreview={showPrintPreview}
-          previewZoom={previewZoom}
-          rawContentRef={receiptRawRef}
-          onMetricsChange={handleMetricsChange}
-        >
-          <ReceiptDocumentBody
-            mode={mode}
-            repair={repair}
-            settings={settings}
-            statuses={statuses}
-            operators={operators}
-            currentOperator={currentOperator}
-          />
-        </A4AutoFitSheet>
+        {isThermal80mm ? (
+          <div className="flex justify-center rounded-xl border border-slate-200 bg-slate-100/90 p-4 print:block print:border-0 print:bg-white print:p-0">
+            <div
+              data-testid="thermal-80mm-preview-paper"
+              className="thermal-80mm-sheet w-[80mm] max-w-full rounded-sm border border-slate-300 bg-white px-[1.5mm] py-[2mm] shadow-md print:w-[77mm] print:border-0 print:p-0 print:shadow-none"
+            >
+              <div ref={receiptRawRef}>
+                <ThermalAcceptanceReceipt80mmBody
+                  repair={repair}
+                  mode={mode}
+                  settings={settings}
+                  statuses={statuses}
+                  operators={operators}
+                  currentOperator={currentOperator}
+                  includeConditions={includeThermalConditions}
+                />
+              </div>
+            </div>
+          </div>
+        ) : (
+          <A4AutoFitSheet
+            autoFit={autoFitA4}
+            showPrintPreview={showPrintPreview}
+            previewZoom={previewZoom}
+            rawContentRef={receiptRawRef}
+            onMetricsChange={handleMetricsChange}
+          >
+            <ReceiptDocumentBody
+              mode={mode}
+              repair={repair}
+              settings={settings}
+              statuses={statuses}
+              operators={operators}
+              currentOperator={currentOperator}
+            />
+          </A4AutoFitSheet>
+        )}
       </div>
     </div>
   );

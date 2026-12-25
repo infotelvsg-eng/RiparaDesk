@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  BellRing,
   Calendar,
   CalendarClock,
   Check,
@@ -18,7 +19,6 @@ import {
   Lock,
   Paperclip,
   Plus,
-  PlusCircle,
   Printer,
   QrCode,
   RefreshCw,
@@ -26,27 +26,34 @@ import {
   ShieldCheck,
   ShoppingCart,
   SlidersHorizontal,
+  Smartphone,
   Trash2,
   UserCheck,
-  UserPlus,
   Users,
   UserX,
   Wrench,
   X,
+  XCircle,
 } from 'lucide-react';
 import {
   applyCourtesyDeviceReturnToRepair,
+  applyExternalWarrantyFeeToRepair,
   applyFaultSuggestionToIssue,
   applyKoDiagnosticFeeToRepair,
   buildStatusChangeRepairUpdate,
   calculateCostItemSubtotal,
   calculateRepairBillingSummary,
+  canTransitionRepairToStatus,
   DEFAULT_DEVICE_TYPES,
   DEFAULT_QUICK_FAULTS,
   DEFAULT_REPAIR_PART_PRESETS,
+  DELIVERED_IMEI_REQUIRED_ERROR,
   filterBrandSuggestions,
   filterPresetSuggestions,
   findDuplicateCustomerName,
+  findLiveCustomerMatches,
+  findRelatedCustomerRepairs,
+  findRelatedDeviceRepairsByImei,
   formatAcceptanceDateTime,
   formatEuro,
   getEffectiveAestheticNotes,
@@ -58,12 +65,16 @@ import {
   getVisibleDeviceBrands,
   getVisiblePresets,
   hasQuickFaultSelected,
+  hasValidImeiOrSerialForDelivery,
   IMEI_MAX_LENGTH,
   isDeliveredRepairStatus,
   isKoRepairStatus,
+  isRepairDeliveryOverdue,
+  isSollecitoClearingStatus,
   isValidEmailFormat,
   normalizeDeviceBrands,
   normalizeDeviceTypes,
+  shouldPrintDeliveryReceiptOnHandover,
   normalizeEmailAddress,
   normalizeHiddenDeviceBrands,
   normalizeHiddenDeviceTypes,
@@ -71,9 +82,13 @@ import {
   normalizeHiddenRepairPartPresets,
   normalizeQuickFaults,
   normalizeRepairPartPresets,
+  resolveAcceptanceEnterAction,
   sanitizeImeiOrSerial,
+  shouldClearUrgentOnStatusChange,
+  sortAndFilterCustomersDirectory,
   toggleQuickFaultInIssue,
   type DuplicateCustomerMatch,
+  type ExternalWarrantyFeeOption,
 } from '../../shared/logic';
 import type {
   Customer,
@@ -89,10 +104,14 @@ import type {
   StatusConfig,
 } from '../../shared/types';
 import { StatusIcon } from '../utils/icons';
+import { executeConfiguredReceiptPrint } from '../utils/directPrint';
+import type { ReceiptPaperFormat } from '../utils/printReceipt';
+import { AestheticProofWhatsAppModal } from './AestheticProofWhatsAppModal';
 import { CourtesyDeviceReturnModal } from './CourtesyDeviceReturnModal';
 import { DeliveryNotesModal } from './DeliveryNotesModal';
 import { DevicePhotosModal } from './DevicePhotosModal';
 import { EuroPriceInput } from './EuroPriceInput';
+import { ExternalWarrantyFeeModal } from './ExternalWarrantyFeeModal';
 import { QrPhotoCaptureModal } from './QrPhotoCaptureModal';
 import { QrSignatureSection } from './QrSignatureSection';
 import { QrUnlockPatternModal } from './QrUnlockPatternModal';
@@ -101,9 +120,11 @@ import { ManageBrandsModal } from './ManageBrandsModal';
 import { ManagePresetsModal } from './ManagePresetsModal';
 import { OperationHistorySection } from './OperationHistorySection';
 import { OrderSpareForRepairModal } from './OrderSpareForRepairModal';
+import { usePresetSuggestionPrompt } from './PresetSuggestionPromptProvider';
 import { PrintReceiptOverlay, type ReceiptPrintMode } from './PrintReceiptOverlay';
+import { QuickStatusBadgeMenu } from './QuickStatusBadgeMenu';
 import { RepairAttachmentsSection } from './RepairAttachmentsSection';
-import { TicketBarcodeField } from './TicketBarcodeField';
+import { RepairSummaryBox } from './RepairSummaryBox';
 import { UnlockPatternPad } from './UnlockPatternPad';
 import { WhatsAppCommunicationModal, WhatsAppIcon } from './WhatsAppCommunicationModal';
 
@@ -115,6 +136,7 @@ export interface IncompleteAcceptanceInfo {
 
 interface RepairDetailViewProps {
   repair: RepairTicket | null;
+  allRepairs?: RepairTicket[];
   customers: Customer[];
   isNewAcceptanceMode: boolean;
   isReserving: boolean;
@@ -126,18 +148,23 @@ interface RepairDetailViewProps {
   spares?: SparePart[];
   onSaveSpare?: (spare: Partial<SparePart>) => Promise<SparePart>;
   onSaveRepair: (repair: Partial<RepairTicket>) => Promise<RepairTicket>;
+  onStatusChanged?: (repair: RepairTicket, nextStatus: StatusConfig) => void;
   onSaveSettings: (settings: ShopSettings) => Promise<void>;
   onSaveStateChange: (state: 'idle' | 'saving' | 'saved' | 'error', time?: string) => void;
   onRetryReserve: () => void;
   onStartNewAcceptance: () => void;
   onDeleteRepair: (repair: RepairTicket) => void;
   onDuplicateRepair: (repair: RepairTicket) => void;
-  onMultiAcceptance: (repair: RepairTicket) => void;
+  onOpenRepair?: (repairId: string) => void;
   onSearchByImei?: (imei: string) => void;
   onBack: () => void;
+  backTargetLabel?: string;
+  onOpenRepairList?: () => void;
   onIncompleteAcceptanceChange?: (info: IncompleteAcceptanceInfo | null) => void;
   highlightMissingTrigger?: number;
   initialTab?: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 'history';
+  navigationNonce?: number;
+  focusImeiNonce?: number;
 }
 
 type RequiredField =
@@ -197,25 +224,25 @@ function resolveFirstTargetSelectorForTab(
   ticket: RepairTicket | null
 ): string | null {
   switch (tabId) {
-    case 2: {
+    case 1: {
       if (!ticket || !ticket.customerLastName.trim()) return '#rep-lastName';
       if (!ticket.customerFirstName.trim()) return '#rep-firstName';
       if (!ticket.customerPhone.trim()) return '#rep-phone';
       return '#rep-lastName';
     }
-    case 3: {
+    case 2: {
       if (!ticket || !(ticket.deviceType || '').trim()) return '#rep-device-type';
       if (!ticket.brand.trim()) return '#rep-brand';
       if (!ticket.model.trim()) return '#rep-model';
       return '#rep-device-type';
     }
-    case 4:
+    case 3:
       return '#rep-reported-issue';
-    case 5:
+    case 4:
       return ticket?.repairSectionEnabled ? '#rep-spare-input' : '#rep-enable-repair-btn';
-    case 6:
+    case 5:
       return '[data-testid="show-signature-qr-btn"]';
-    case 7:
+    case 6:
       return '#rep-attachment-notes';
     default:
       return null;
@@ -250,6 +277,7 @@ function renderHighlightedMatch(text: string, query: string) {
 
 export function RepairDetailView({
   repair,
+  allRepairs = [],
   customers,
   isNewAcceptanceMode,
   isReserving,
@@ -261,19 +289,28 @@ export function RepairDetailView({
   spares = [],
   onSaveSpare,
   onSaveRepair,
+  onStatusChanged,
   onSaveSettings,
   onSaveStateChange,
   onRetryReserve,
-  onStartNewAcceptance,
   onDeleteRepair,
   onDuplicateRepair,
-  onMultiAcceptance,
+  onOpenRepair,
   onSearchByImei,
   onBack,
+  backTargetLabel = '',
   onIncompleteAcceptanceChange,
   highlightMissingTrigger = 0,
   initialTab,
+  navigationNonce,
+  focusImeiNonce = 0,
 }: RepairDetailViewProps) {
+  const { promptAddPresetIfMissing, promptAddPresetSegmentsIfMissing } =
+    usePresetSuggestionPrompt();
+  const deviceTypeFocusRef = useRef('');
+  const brandFocusRef = useRef('');
+  const issueFocusRef = useRef('');
+  const spareInputFocusRef = useRef('');
   const [draft, setDraft] = useState<RepairTicket | null>(() =>
     repair ? structuredClone(repair) : null
   );
@@ -285,7 +322,19 @@ export function RepairDetailView({
     null
   );
   const [deliveryNotesModalSaving, setDeliveryNotesModalSaving] = useState(false);
+  const [showExternalWarrantyFeeModal, setShowExternalWarrantyFeeModal] = useState(false);
+  const [togglingUrgent, setTogglingUrgent] = useState(false);
+  const [deliveringHandover, setDeliveringHandover] = useState(false);
+  const [pendingDeliveryHandoverStatus, setPendingDeliveryHandoverStatus] =
+    useState<StatusConfig | null>(null);
+  const manuallyDismissedOverdueRef = useRef<Set<string>>(new Set());
+  const todayIso = getItalianDateInputValue(new Date());
+  const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const [printMode, setPrintMode] = useState<ReceiptPrintMode | null>(null);
+  const [printPaperFormat, setPrintPaperFormat] = useState<ReceiptPaperFormat>('thermal80mm');
+  const [printFallbackNotice, setPrintFallbackNotice] = useState('');
+  const [directPrintToast, setDirectPrintToast] = useState('');
+  const [directPrintingMode, setDirectPrintingMode] = useState<ReceiptPrintMode | null>(null);
   const [showManageDeviceTypes, setShowManageDeviceTypes] = useState(false);
   const [deviceTypeDropdownOpen, setDeviceTypeDropdownOpen] = useState(false);
   const [deviceTypeActiveIndex, setDeviceTypeActiveIndex] = useState(-1);
@@ -306,26 +355,28 @@ export function RepairDetailView({
   const showPatternQrModalRef = useRef(false);
   showPatternQrModalRef.current = showPatternQrModal;
   const [validationError, setValidationError] = useState('');
+  const [imeiDeliveryError, setImeiDeliveryError] = useState(false);
   const [showRequiredErrors, setShowRequiredErrors] = useState(false);
   const [touchedFields, setTouchedFields] = useState<Partial<Record<RequiredField, boolean>>>({});
   const [emailTouched, setEmailTouched] = useState(false);
   const [directoryQuery, setDirectoryQuery] = useState('');
-  const [showDirectoryList, setShowDirectoryList] = useState(true);
+  const [showDirectoryList, setShowDirectoryList] = useState(false);
   const [activeNameSuggestField, setActiveNameSuggestField] = useState<
     'customerLastName' | 'customerFirstName' | null
   >(null);
   const [nameSuggestActiveIndex, setNameSuggestActiveIndex] = useState(-1);
   const [duplicatePrompt, setDuplicatePrompt] = useState<DuplicatePromptState | null>(null);
   const [showWhatsAppModal, setShowWhatsAppModal] = useState(false);
+  const [showAestheticProofModal, setShowAestheticProofModal] = useState(false);
   const [showOrderSpareModal, setShowOrderSpareModal] = useState(false);
   const directoryListRef = useRef<HTMLDivElement | null>(null);
 
   type BoxNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7;
   type RepairSheetTab = BoxNumber | 'history';
 
-  const [activeTab, setActiveTab] = useState<RepairSheetTab>(() =>
-    initialTab ?? (isNewAcceptanceMode ? 2 : 1)
-  );
+  const [activeTab, setActiveTab] = useState<RepairSheetTab>(() => initialTab ?? 1);
+  const lastAppliedNavNonceRef = useRef<number>(navigationNonce ?? 0);
+  const lastFocusImeiNonceRef = useRef<number>(0);
   const autoFocusedNewAcceptanceIdRef = useRef<string>('');
   const pendingNextTabFocusRef = useRef<BoxNumber | null>(null);
 
@@ -430,8 +481,8 @@ export function RepairDetailView({
     const firstMissingBox: BoxNumber = missing.some((f) =>
       ['customerLastName', 'customerFirstName', 'customerPhone'].includes(f)
     )
-      ? 2
-      : 3;
+      ? 1
+      : 2;
     setActiveTab(firstMissingBox);
     const labels = missing.map((f) => REQUIRED_FIELD_LABELS[f]).join(', ');
     setValidationError(`Compila i campi obbligatori: ${labels}.`);
@@ -486,16 +537,18 @@ export function RepairDetailView({
       setSpareDropdownOpen(false);
       setSpareActiveIndex(-1);
       setValidationError('');
+      setImeiDeliveryError(false);
       setShowRequiredErrors(false);
       setTouchedFields({});
       setEmailTouched(false);
       setDirectoryQuery('');
+      setShowDirectoryList(false);
       setActiveNameSuggestField(null);
       setNameSuggestActiveIndex(-1);
       setDuplicatePrompt(null);
       setShowWhatsAppModal(false);
       autoFocusedNewAcceptanceIdRef.current = '';
-      setActiveTab(isNewAcceptanceMode ? 2 : 1);
+      setActiveTab(initialTab ?? 1);
       return;
     }
 
@@ -517,10 +570,12 @@ export function RepairDetailView({
       setSpareDropdownOpen(false);
       setSpareActiveIndex(-1);
       setValidationError('');
+      setImeiDeliveryError(false);
       setShowRequiredErrors(false);
       setTouchedFields({});
       setEmailTouched(false);
       setDirectoryQuery('');
+      setShowDirectoryList(false);
       setActiveNameSuggestField(null);
       setNameSuggestActiveIndex(-1);
       setDuplicatePrompt(null);
@@ -529,7 +584,7 @@ export function RepairDetailView({
       setShowPatternQrModal(false);
       setPatternJustReceivedFromQr(false);
       autoFocusedNewAcceptanceIdRef.current = '';
-      setActiveTab(initialTab ?? (isNewAcceptanceMode ? 2 : 1));
+      setActiveTab(initialTab ?? 1);
       return;
     }
 
@@ -603,13 +658,45 @@ export function RepairDetailView({
     }
   }, [repair, isNewAcceptanceMode, initialTab]);
 
-  // When entering "Accetta riparazione", open directly on 02 Dati cliente and focus Cognome
+  // When opened from Lista riparazioni, land directly on initialTab (07 Sintesi scheda)
+  useEffect(() => {
+    if (isNewAcceptanceMode || !draft || isReserving) return;
+    if (initialTab && navigationNonce && navigationNonce !== lastAppliedNavNonceRef.current) {
+      lastAppliedNavNonceRef.current = navigationNonce;
+      setActiveTab(initialTab);
+    }
+  }, [draft?.id, isNewAcceptanceMode, isReserving, initialTab, navigationNonce]);
+
+  // Jump directly to Riquadro 2 IMEI / Seriale when redirected from a blocked Consegnato action
+  useEffect(() => {
+    if (!focusImeiNonce || focusImeiNonce === lastFocusImeiNonceRef.current) return;
+    if (!draft || isReserving) return;
+    lastFocusImeiNonceRef.current = focusImeiNonce;
+    const missingImei = !hasValidImeiOrSerialForDelivery(draft.imeiOrSerial);
+    setImeiDeliveryError(missingImei);
+    if (missingImei) {
+      setValidationError(DELIVERED_IMEI_REQUIRED_ERROR);
+    }
+    setActiveTab(2);
+    const rafId = window.requestAnimationFrame(() => {
+      window.setTimeout(() => {
+        const el = document.getElementById('rep-imei');
+        if (el instanceof HTMLInputElement && !el.disabled) {
+          el.focus();
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }, 45);
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [focusImeiNonce, draft?.id, isReserving]);
+
+  // When entering "Accetta riparazione", open directly on 01 Accettazione e dati cliente and focus Cognome
   useEffect(() => {
     if (!isNewAcceptanceMode) {
       autoFocusedNewAcceptanceIdRef.current = '';
       return;
     }
-    if (!draft || isReserving || activeTab !== 2) return;
+    if (!draft || isReserving || activeTab !== 1) return;
     if (autoFocusedNewAcceptanceIdRef.current === draft.id) return;
 
     autoFocusedNewAcceptanceIdRef.current = draft.id;
@@ -663,124 +750,76 @@ export function RepairDetailView({
     if (!draft || isReserving) {
       return { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false };
     }
+    const box1Complete =
+      Boolean(draft.ticketNumber) &&
+      Boolean(draft.customerLastName.trim()) &&
+      Boolean(draft.customerFirstName.trim()) &&
+      Boolean(draft.customerPhone.trim()) &&
+      isValidEmailFormat(draft.customerEmail);
+    const box2Complete =
+      Boolean((draft.deviceType || '').trim()) &&
+      Boolean(draft.brand.trim()) &&
+      Boolean(draft.model.trim());
     return {
-      1: Boolean(draft.ticketNumber),
-      2:
-        Boolean(draft.customerLastName.trim()) &&
-        Boolean(draft.customerFirstName.trim()) &&
-        Boolean(draft.customerPhone.trim()) &&
-        isValidEmailFormat(draft.customerEmail),
-      3:
-        Boolean((draft.deviceType || '').trim()) &&
-        Boolean(draft.brand.trim()) &&
-        Boolean(draft.model.trim()),
-      4: Boolean(draft.reportedIssue.trim().length >= 2),
-      5:
+      1: box1Complete,
+      2: box2Complete,
+      3: Boolean(draft.reportedIssue.trim().length >= 2),
+      4:
         Boolean(draft.repairSectionEnabled) &&
         ((draft.costItems ?? []).some((i) => i.quantity > 0) ||
           Boolean((draft.repairNotes || '').trim()) ||
           Boolean(draft.deliveryNotesEnabled && (draft.deliveryNotes || '').trim())),
-      6: Boolean(draft.customerSignature),
-      7:
+      5: Boolean(draft.customerSignature),
+      6:
         Boolean((draft.attachmentNotes || '').trim()) ||
         (draft.attachments?.length ?? 0) > 0,
+      7: box1Complete && box2Complete,
     };
   }, [draft, isReserving]);
 
   const tabHasError = useMemo<Record<BoxNumber, boolean>>(() => {
-    if (!showRequiredErrors || !draft) {
+    if (!draft) {
       return { 1: false, 2: false, 3: false, 4: false, 5: false, 6: false, 7: false };
     }
+    const missingImeiError =
+      imeiDeliveryError && !hasValidImeiOrSerialForDelivery(draft.imeiOrSerial);
+    if (!showRequiredErrors) {
+      return { 1: false, 2: missingImeiError, 3: false, 4: false, 5: false, 6: false, 7: false };
+    }
     const missing = getMissingRequiredFields(draft);
-    const box2Error =
+    const box1Error =
       missing.some((f) => ['customerLastName', 'customerFirstName', 'customerPhone'].includes(f)) ||
       !isValidEmailFormat(draft.customerEmail);
-    const box3Error = missing.some((f) => ['deviceType', 'brand', 'model'].includes(f));
-    return { 1: false, 2: box2Error, 3: box3Error, 4: false, 5: false, 6: false, 7: false };
-  }, [showRequiredErrors, draft]);
+    const box2Error =
+      missing.some((f) => ['deviceType', 'brand', 'model'].includes(f)) || missingImeiError;
+    return { 1: box1Error, 2: box2Error, 3: false, 4: false, 5: false, 6: false, 7: false };
+  }, [showRequiredErrors, imeiDeliveryError, draft]);
 
   const operationLogEntries = useMemo(
     () => (draft ? getEffectiveOperationLog(draft, settings.statuses) : []),
     [draft, settings.statuses]
   );
 
-  const sortedFilteredCustomers = useMemo(() => {
-    const q = directoryQuery.trim().toLowerCase();
-    const sorted = [...customers].sort((a, b) => {
-      const lastCmp = (a.lastName || '').localeCompare(b.lastName || '', 'it', {
-        sensitivity: 'base',
-      });
-      if (lastCmp !== 0) return lastCmp;
-      return (a.firstName || '').localeCompare(b.firstName || '', 'it', {
-        sensitivity: 'base',
-      });
-    });
-
-    if (!q) return sorted;
-    return sorted.filter((c) => {
-      const haystack = `${c.lastName} ${c.firstName} ${c.firstName} ${c.lastName} ${c.phone} ${
-        c.phone2 || ''
-      } ${c.email || ''}`.toLowerCase();
-      return haystack.includes(q);
-    });
-  }, [customers, directoryQuery]);
+  const sortedFilteredCustomers = useMemo(
+    () => sortAndFilterCustomersDirectory(customers, directoryQuery),
+    [customers, directoryQuery]
+  );
 
   const linkedCustomer = useMemo(() => {
     if (!draft?.customerId) return null;
     return customers.find((c) => c.id === draft.customerId) || null;
   }, [customers, draft?.customerId]);
 
-  const liveCustomerMatches = useMemo(() => {
-    const typedLast = (draft?.customerLastName || '').trim().toLocaleLowerCase('it-IT');
-    const typedFirst = (draft?.customerFirstName || '').trim().toLocaleLowerCase('it-IT');
-    if (!typedLast && !typedFirst) return [];
-
-    // If the currently recalled customer still matches identically, don't suggest itself as a new match
-    const linkedSameAsTyped =
-      linkedCustomer &&
-      (linkedCustomer.lastName || '').trim().toLocaleLowerCase('it-IT') === typedLast &&
-      (linkedCustomer.firstName || '').trim().toLocaleLowerCase('it-IT') === typedFirst;
-
-    const scored: { customer: Customer; rank: number }[] = [];
-    for (const c of customers) {
-      if (linkedSameAsTyped && c.id === linkedCustomer.id) continue;
-      const cLast = (c.lastName || '').trim().toLocaleLowerCase('it-IT');
-      const cFirst = (c.firstName || '').trim().toLocaleLowerCase('it-IT');
-
-      if (typedLast && typedFirst) {
-        if (cLast.includes(typedLast) && cFirst.includes(typedFirst)) {
-          const rank =
-            cLast.startsWith(typedLast) && cFirst.startsWith(typedFirst)
-              ? 0
-              : cLast.startsWith(typedLast) || cFirst.startsWith(typedFirst)
-                ? 1
-                : 2;
-          scored.push({ customer: c, rank });
-        }
-      } else if (typedLast) {
-        if (cLast.includes(typedLast)) {
-          scored.push({ customer: c, rank: cLast.startsWith(typedLast) ? 0 : 1 });
-        }
-      } else if (typedFirst) {
-        if (cFirst.includes(typedFirst)) {
-          scored.push({ customer: c, rank: cFirst.startsWith(typedFirst) ? 0 : 1 });
-        }
-      }
-    }
-
-    scored.sort((a, b) => {
-      if (a.rank !== b.rank) return a.rank - b.rank;
-      const lastCmp = (a.customer.lastName || '').localeCompare(b.customer.lastName || '', 'it', {
-        sensitivity: 'base',
-      });
-      if (lastCmp !== 0) return lastCmp;
-      return (a.customer.firstName || '').localeCompare(b.customer.firstName || '', 'it', {
-        sensitivity: 'base',
-      });
-    });
-
-    return scored.map((s) => s.customer);
-  }, [customers, draft?.customerLastName, draft?.customerFirstName, linkedCustomer]);
+  const liveCustomerMatches = useMemo(
+    () =>
+      findLiveCustomerMatches(
+        customers,
+        draft?.customerLastName || '',
+        draft?.customerFirstName || '',
+        linkedCustomer
+      ),
+    [customers, draft?.customerLastName, draft?.customerFirstName, linkedCustomer]
+  );
 
   const liveCustomerMatchIds = useMemo(
     () => new Set(liveCustomerMatches.map((c) => c.id)),
@@ -789,7 +828,7 @@ export function RepairDetailView({
 
   // Smoothly scroll ONLY the inner customer directory listbox to reveal the first highlighted match
   useEffect(() => {
-    if (!showDirectoryList || activeTab !== 2 || liveCustomerMatches.length === 0) return;
+    if (!showDirectoryList || activeTab !== 1 || liveCustomerMatches.length === 0) return;
     const container = directoryListRef.current;
     if (!container) return;
     const firstMatchEl = container.querySelector<HTMLElement>('[data-customer-match="true"]');
@@ -1020,8 +1059,8 @@ export function RepairDetailView({
         const firstMissingBox: BoxNumber = missing.some((f) =>
           ['customerLastName', 'customerFirstName', 'customerPhone'].includes(f)
         )
-          ? 2
-          : 3;
+          ? 1
+          : 2;
         setActiveTab(firstMissingBox);
         const labels = missing.map((f) => REQUIRED_FIELD_LABELS[f]).join(', ');
         setValidationError(`Compila i campi obbligatori: ${labels}.`);
@@ -1030,7 +1069,7 @@ export function RepairDetailView({
       if (!isValidEmailFormat(current.customerEmail)) {
         setEmailTouched(true);
         setShowRequiredErrors(true);
-        setActiveTab(2);
+        setActiveTab(1);
         setValidationError(
           'Inserisci un indirizzo e-mail valido nella forma nome@dominio.it.'
         );
@@ -1400,7 +1439,7 @@ export function RepairDetailView({
     const nextEnabled = !current.repairSectionEnabled;
     updateDraft((p) => ({ ...p, repairSectionEnabled: nextEnabled }));
     if (nextEnabled) {
-      setActiveTab(5);
+      setActiveTab(4);
     }
   };
 
@@ -1422,8 +1461,13 @@ export function RepairDetailView({
       costItems: [...(p.costItems ?? []), newItem],
     }));
     setSpareInput('');
+    spareInputFocusRef.current = '';
     setSpareDropdownOpen(false);
     setSpareActiveIndex(-1);
+    promptAddPresetIfMissing({
+      key: 'repairPartPresets',
+      value: cleanDesc,
+    });
   };
 
   const handleUpdateCostItem = (itemId: string, patch: Partial<RepairCostItem>) => {
@@ -1503,7 +1547,10 @@ export function RepairDetailView({
       (showRequiredErrors || emailTouched)
   );
 
-  const focusNextRequiredField = (currentEl: HTMLElement): boolean => {
+  const focusNextRequiredField = (
+    currentEl: HTMLElement,
+    overrideValues?: Record<string, string>
+  ): boolean => {
     const requiredEls = REQUIRED_FIELD_IDS.map((id) => document.getElementById(id)).filter(
       (el): el is HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement =>
         (el instanceof HTMLInputElement ||
@@ -1513,26 +1560,64 @@ export function RepairDetailView({
         !(el instanceof HTMLInputElement && el.readOnly)
     );
 
-    if (requiredEls.length === 0) return false;
+    const followingRequiredIds = requiredEls
+      .filter(
+        (el) => (currentEl.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+      )
+      .map((el) => el.id);
 
-    const nextFollowing = requiredEls.find(
-      (el) => (currentEl.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
-    );
-
-    if (nextFollowing) {
-      nextFollowing.focus();
-      if (typeof nextFollowing.scrollIntoView === 'function') {
-        nextFollowing.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
-      return true;
+    const currentDraft = draftRef.current ?? draft;
+    const requiredFieldValues: Record<string, string> = {
+      'rep-lastName': currentDraft?.customerLastName ?? '',
+      'rep-firstName': currentDraft?.customerFirstName ?? '',
+      'rep-phone': currentDraft?.customerPhone ?? '',
+      'rep-device-type': currentDraft?.deviceType ?? '',
+      'rep-brand': currentDraft?.brand ?? '',
+      'rep-model': currentDraft?.model ?? '',
+    };
+    for (const el of requiredEls) {
+      requiredFieldValues[el.id] = el.value;
+    }
+    if (overrideValues) {
+      Object.assign(requiredFieldValues, overrideValues);
     }
 
-    const firstEmptyRequired = requiredEls.find((el) => el !== currentEl && !el.value.trim());
-    if (firstEmptyRequired) {
-      firstEmptyRequired.focus();
-      if (typeof firstEmptyRequired.scrollIntoView === 'function') {
-        firstEmptyRequired.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (activeTab === 7) return false;
+
+    const action = resolveAcceptanceEnterAction({
+      activeTab,
+      currentFieldId: currentEl.id || '',
+      followingRequiredIds,
+      requiredFieldValues,
+    });
+
+    if (action.type === 'focus_field') {
+      const nextEl = document.getElementById(action.fieldId);
+      if (
+        nextEl instanceof HTMLInputElement ||
+        nextEl instanceof HTMLTextAreaElement ||
+        nextEl instanceof HTMLSelectElement
+      ) {
+        nextEl.focus();
+        if (typeof nextEl.scrollIntoView === 'function') {
+          nextEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        return true;
       }
+      return false;
+    }
+
+    if (action.type === 'advance_tab') {
+      setActiveNameSuggestField(null);
+      setNameSuggestActiveIndex(-1);
+      setDeviceTypeDropdownOpen(false);
+      setDeviceTypeActiveIndex(-1);
+      setBrandDropdownOpen(false);
+      setBrandActiveIndex(-1);
+      setFaultDropdownOpen(false);
+      setFaultActiveIndex(-1);
+      pendingNextTabFocusRef.current = action.nextTab;
+      setActiveTab(action.nextTab);
       return true;
     }
 
@@ -1575,13 +1660,6 @@ export function RepairDetailView({
 
   const currentYear = getItalianCalendarYear();
   const formattedDateTime = draft ? formatAcceptanceDateTime(draft.createdAt) : '';
-  const summaryCustomerName = draft
-    ? `${draft.customerLastName} ${draft.customerFirstName}`.trim()
-    : '';
-  const summaryDeviceName = draft
-    ? `${draft.brand} ${draft.model}`.trim()
-    : '';
-  const liveSummaryParts = [summaryCustomerName, summaryDeviceName].filter(Boolean);
   const actionsDisabled = !draft || isReserving;
   const isRepairSectionEnabled = Boolean(draft?.repairSectionEnabled);
   const canPrintDeliveryReceipt =
@@ -1592,27 +1670,217 @@ export function RepairDetailView({
     [settings.statuses]
   );
 
-  const handleHeaderStatusClick = (nextStatus: StatusConfig) => {
-    if (!draft || actionsDisabled) return;
+  const deliveredStatus = useMemo(
+    () =>
+      orderedStatuses.find((s) => isDeliveredRepairStatus(s)) ??
+      settings.statuses.find((s) => isDeliveredRepairStatus(s)) ??
+      null,
+    [orderedStatuses, settings.statuses]
+  );
+
+  const isAlreadyDelivered = useMemo(() => {
+    if (!draft) return false;
+    const currentStatusObj =
+      settings.statuses.find((s) => s.id === draft.statusId) ?? draft.statusId;
+    return isDeliveredRepairStatus(currentStatusObj);
+  }, [draft, settings.statuses]);
+
+  const activeSummaryStatusColor = useMemo(() => {
+    const statusObj =
+      (draft && settings.statuses.find((s) => s.id === draft.statusId)) ??
+      orderedStatuses[0] ??
+      settings.statuses[0];
+    const raw = (statusObj?.color || '').trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(raw)) return raw;
+    if (/^#[0-9a-fA-F]{3}$/.test(raw)) {
+      return `#${raw[1]}${raw[1]}${raw[2]}${raw[2]}${raw[3]}${raw[3]}`;
+    }
+    return '#2563EB';
+  }, [draft, orderedStatuses, settings.statuses]);
+
+  const validateTransitionOrFocusImei = (
+    targetDraft: RepairTicket,
+    nextStatus: StatusConfig
+  ): boolean => {
+    const statusGuard = canTransitionRepairToStatus(targetDraft, nextStatus);
+    if (!statusGuard.allowed) {
+      setImeiDeliveryError(true);
+      setValidationError(statusGuard.reason);
+      setActiveTab(2);
+      window.requestAnimationFrame(() => {
+        window.setTimeout(() => {
+          const el = document.getElementById('rep-imei');
+          if (el instanceof HTMLInputElement && !el.disabled) {
+            el.focus();
+            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+        }, 40);
+      });
+      return false;
+    }
+    setImeiDeliveryError(false);
+    setValidationError((prev) => (prev === DELIVERED_IMEI_REQUIRED_ERROR ? '' : prev));
+    return true;
+  };
+
+  const handleHeaderStatusClick = async (nextStatus: StatusConfig) => {
+    const activeDraft = draftRef.current ?? draft;
+    if (!activeDraft || actionsDisabled) return;
     if (isKoRepairStatus(nextStatus)) {
       setPendingKoStatus(nextStatus);
       return;
     }
-    if (nextStatus.id === draft.statusId) return;
-    if (isDeliveredRepairStatus(nextStatus) && draft.deliveryNotesEnabled) {
+    if (nextStatus.id === activeDraft.statusId) return;
+    if (!validateTransitionOrFocusImei(activeDraft, nextStatus)) {
+      return;
+    }
+    if (isDeliveredRepairStatus(nextStatus) && activeDraft.deliveryNotesEnabled) {
       setPendingDeliveryNotesStatus(nextStatus);
       return;
     }
-    if (isDeliveredRepairStatus(nextStatus) && draft.courtesyDeviceDelivered) {
+    if (isDeliveredRepairStatus(nextStatus) && activeDraft.courtesyDeviceDelivered) {
       setPendingCourtesyStatus(nextStatus);
       return;
+    }
+    if (
+      shouldClearUrgentOnStatusChange(activeDraft.statusId, nextStatus, settings.statuses) &&
+      isRepairDeliveryOverdue(activeDraft, todayIso)
+    ) {
+      manuallyDismissedOverdueRef.current.add(activeDraft.id);
     }
     updateDraft(
       (prev) =>
         buildStatusChangeRepairUpdate(prev, nextStatus, settings.statuses, operatorName),
       { skipAutoSave: true }
     );
-    void performSave(false);
+    await performSave(false);
+    if (draftRef.current) {
+      onStatusChanged?.(draftRef.current, nextStatus);
+    }
+  };
+
+  useEffect(() => {
+    if (!directPrintToast) return;
+    const timer = window.setTimeout(() => setDirectPrintToast(''), 4500);
+    return () => window.clearTimeout(timer);
+  }, [directPrintToast]);
+
+  const handleTriggerConfiguredPrint = async (
+    mode: ReceiptPrintMode,
+    handoverStatus?: StatusConfig
+  ) => {
+    const activeDraft = draftRef.current ?? draft;
+    if (!activeDraft || directPrintingMode) return;
+    setDirectPrintingMode(mode);
+    setPrintFallbackNotice('');
+    try {
+      if (debounceRef.current) {
+        clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
+      if (isDirtyRef.current) {
+        await performSave(false);
+      }
+      const latestDraft = draftRef.current ?? activeDraft;
+      const profileKey = mode === 'consegna' ? 'repairDelivery' : 'repairAcceptance';
+      const outcome = await executeConfiguredReceiptPrint({
+        repair: latestDraft,
+        settings,
+        profileKey,
+      });
+      if (outcome.status === 'printed_directly') {
+        setDirectPrintToast(outcome.message);
+        if (handoverStatus) {
+          await handleHeaderStatusClick(handoverStatus);
+        }
+        return;
+      }
+      setPrintPaperFormat(outcome.profile.paperFormat);
+      setPrintFallbackNotice(outcome.notice ?? '');
+      setPendingDeliveryHandoverStatus(handoverStatus ?? null);
+      setPrintMode(mode);
+    } finally {
+      setDirectPrintingMode(null);
+    }
+  };
+
+  const handleConsegnaClick = async () => {
+    const activeDraft = draftRef.current ?? draft;
+    if (
+      !activeDraft ||
+      actionsDisabled ||
+      deliveringHandover ||
+      !deliveredStatus ||
+      isAlreadyDelivered
+    ) {
+      return;
+    }
+    if (!validateTransitionOrFocusImei(activeDraft, deliveredStatus)) {
+      return;
+    }
+    setDeliveringHandover(true);
+    try {
+      if (debounceRef.current) {
+        clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
+      if (isDirtyRef.current) {
+        await performSave(false);
+      }
+      const latestDraft = draftRef.current ?? activeDraft;
+      if (shouldPrintDeliveryReceiptOnHandover(latestDraft)) {
+        await handleTriggerConfiguredPrint('consegna', deliveredStatus);
+      } else {
+        await handleHeaderStatusClick(deliveredStatus);
+      }
+    } finally {
+      setDeliveringHandover(false);
+    }
+  };
+
+  const handleDeliveryPrintCompleted = () => {
+    const targetStatus = pendingDeliveryHandoverStatus;
+    setPendingDeliveryHandoverStatus(null);
+    setPrintMode(null);
+    setPrintFallbackNotice('');
+    if (targetStatus) {
+      void handleHeaderStatusClick(targetStatus);
+    }
+  };
+
+  const handleToggleDetailUrgent = async () => {
+    if (!draft || actionsDisabled || togglingUrgent) return;
+    const currentStatusObj =
+      settings.statuses.find((s) => s.id === draft.statusId) ?? draft.statusId;
+    const overdue =
+      !isSollecitoClearingStatus(currentStatusObj) &&
+      isRepairDeliveryOverdue(draft, todayIso);
+    const effectiveUrgent =
+      Boolean(draft.urgent) ||
+      (overdue && !manuallyDismissedOverdueRef.current.has(draft.id));
+    const nextUrgent = !effectiveUrgent;
+    if (nextUrgent) {
+      manuallyDismissedOverdueRef.current.delete(draft.id);
+    } else if (overdue) {
+      manuallyDismissedOverdueRef.current.add(draft.id);
+    }
+    setTogglingUrgent(true);
+    try {
+      updateDraft((prev) => ({ ...prev, urgent: nextUrgent }), { skipAutoSave: true });
+      await performSave(false);
+    } finally {
+      setTogglingUrgent(false);
+    }
+  };
+
+  const handleSelectExternalWarrantyFee = (fee: ExternalWarrantyFeeOption) => {
+    updateDraft((prev) => applyExternalWarrantyFeeToRepair(prev, fee));
+    setShowExternalWarrantyFeeModal(false);
+  };
+
+  const handleEnableExternalWarrantyWithoutFee = () => {
+    updateDraft((prev) => ({ ...prev, warrantyExternalManagement: true }));
+    setShowExternalWarrantyFeeModal(false);
   };
 
   const handleConfirmDeliveryNotes = async () => {
@@ -1625,6 +1893,12 @@ export function RepairDetailView({
     }
     setDeliveryNotesModalSaving(true);
     try {
+      if (
+        shouldClearUrgentOnStatusChange(draft.statusId, nextStatus, settings.statuses) &&
+        isRepairDeliveryOverdue(draft, todayIso)
+      ) {
+        manuallyDismissedOverdueRef.current.add(draft.id);
+      }
       updateDraft(
         (prev) =>
           buildStatusChangeRepairUpdate(prev, nextStatus, settings.statuses, operatorName),
@@ -1632,6 +1906,9 @@ export function RepairDetailView({
       );
       await performSave(false);
       setPendingDeliveryNotesStatus(null);
+      if (draftRef.current) {
+        onStatusChanged?.(draftRef.current, nextStatus);
+      }
     } finally {
       setDeliveryNotesModalSaving(false);
     }
@@ -1639,13 +1916,20 @@ export function RepairDetailView({
 
   const handleConfirmCourtesyReturn = async () => {
     if (!draft || !pendingCourtesyStatus) return;
+    const nextStatus = pendingCourtesyStatus;
     setCourtesyModalSaving(true);
     try {
+      if (
+        shouldClearUrgentOnStatusChange(draft.statusId, nextStatus, settings.statuses) &&
+        isRepairDeliveryOverdue(draft, todayIso)
+      ) {
+        manuallyDismissedOverdueRef.current.add(draft.id);
+      }
       updateDraft(
         (prev) =>
           applyCourtesyDeviceReturnToRepair(
             prev,
-            pendingCourtesyStatus,
+            nextStatus,
             settings.statuses,
             operatorName
           ),
@@ -1653,6 +1937,9 @@ export function RepairDetailView({
       );
       await performSave(false);
       setPendingCourtesyStatus(null);
+      if (draftRef.current) {
+        onStatusChanged?.(draftRef.current, nextStatus);
+      }
     } finally {
       setCourtesyModalSaving(false);
     }
@@ -1663,13 +1950,20 @@ export function RepairDetailView({
     diagnosticFeeAmount: number
   ) => {
     if (!draft || !pendingKoStatus) return;
+    const nextStatus = pendingKoStatus;
     setKoModalSaving(true);
     try {
+      if (
+        shouldClearUrgentOnStatusChange(draft.statusId, nextStatus, settings.statuses) &&
+        isRepairDeliveryOverdue(draft, todayIso)
+      ) {
+        manuallyDismissedOverdueRef.current.add(draft.id);
+      }
       updateDraft(
         (prev) =>
           applyKoDiagnosticFeeToRepair(
             prev,
-            pendingKoStatus,
+            nextStatus,
             chargeDiagnosis,
             diagnosticFeeAmount,
             {
@@ -1681,19 +1975,22 @@ export function RepairDetailView({
       );
       await performSave(false);
       setPendingKoStatus(null);
+      if (draftRef.current) {
+        onStatusChanged?.(draftRef.current, nextStatus);
+      }
     } finally {
       setKoModalSaving(false);
     }
   };
 
   const sheetTabs: { id: BoxNumber; code: string; label: string; shortLabel: string }[] = [
-    { id: 1, code: '01', label: 'Riferimento accettazione', shortLabel: 'Accettazione' },
-    { id: 2, code: '02', label: 'Dati cliente', shortLabel: 'Dati cliente' },
-    { id: 3, code: '03', label: 'Dati del dispositivo', shortLabel: 'Dispositivo' },
-    { id: 4, code: '04', label: 'Descrizione del guasto', shortLabel: 'Guasto' },
-    { id: 5, code: '05', label: 'Riparazione e ricambi', shortLabel: 'Riparazione' },
-    { id: 6, code: '06', label: 'Firma Cliente', shortLabel: 'Firma cliente' },
-    { id: 7, code: '07', label: 'Allegati', shortLabel: 'Allegati' },
+    { id: 1, code: '01', label: 'Accettazione e dati cliente', shortLabel: 'Accett. e cliente' },
+    { id: 2, code: '02', label: 'Dati del dispositivo', shortLabel: 'Dispositivo' },
+    { id: 3, code: '03', label: 'Descrizione del guasto', shortLabel: 'Guasto' },
+    { id: 4, code: '04', label: 'Riparazione e ricambi', shortLabel: 'Riparazione' },
+    { id: 5, code: '05', label: 'Firma Cliente', shortLabel: 'Firma cliente' },
+    { id: 6, code: '06', label: 'Allegati', shortLabel: 'Allegati' },
+    { id: 7, code: '07', label: 'Scheda sintetica', shortLabel: 'Sintetica' },
   ];
   const showHistoryTab = Boolean(draft && !isReserving);
   const currentNumericIdx =
@@ -1708,54 +2005,35 @@ export function RepairDetailView({
 
   const handleSelectSheetTab = (next: RepairSheetTab) => {
     setActiveTab(next);
-    if (typeof window !== 'undefined' && window.scrollY > 140) {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
   };
 
   return (
-    <div data-testid="repair-detail-section" className="mx-auto w-full max-w-7xl space-y-4">
+    <div
+      data-testid="repair-detail-section"
+      data-repair-form="true"
+      className="w-full space-y-4"
+    >
       {/* Always-visible sticky header summary, action bar, and fixed box tabs */}
       <div
         data-testid="repair-summary-bar"
-        className="sticky top-16 z-20 space-y-2 bg-slate-50/95 dark:bg-slate-950/95 py-2 backdrop-blur-sm no-print"
+        className="sticky top-[var(--app-topbar-h)] z-20 -mx-3 space-y-2 bg-slate-50/95 dark:bg-slate-950/95 px-3 py-2 backdrop-blur-sm sm:-mx-4 sm:px-4 lg:-mx-5 lg:px-5 no-print"
       >
-        {(() => {
-          const summaryTitleLabel = isReserving
-            ? 'Prenotazione...'
-            : draft
-              ? draft.ticketNumber
-              : 'Accetta riparazione';
-          const summaryTailText = isReserving
-            ? 'Assegnazione numero progressivo sul server NAS in corso...'
-            : liveSummaryParts.length > 0
-              ? liveSummaryParts.join(' · ')
-              : isNewAcceptanceMode
-                ? 'Nuova accettazione riparazione'
-                : 'Scheda riparazione';
-          const fullSummaryTooltip = [
-            summaryTitleLabel,
-            draft ? formattedDateTime : '',
-            summaryTailText,
-          ]
-            .filter(Boolean)
-            .join(' · ');
-
-          return (
-            <div className="flex flex-col items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 sm:px-5 py-2.5 shadow-sm">
-              <div className="flex w-full flex-wrap items-center justify-center gap-2">
+        <div className="flex flex-col items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 sm:px-4 py-2.5 shadow-sm">
+              <div className="flex w-full flex-wrap items-center justify-center gap-1.5">
                 <button
                   type="button"
+                  data-testid="repair-detail-back-btn"
                   onClick={onBack}
-                  className="inline-flex h-9 w-fit items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-[13px] font-medium text-slate-700 dark:text-slate-200 transition-colors hover:bg-slate-50 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
+                  title={backTargetLabel ? `Torna a ${backTargetLabel}` : 'Torna allo step precedente'}
+                  className="inline-flex h-9 w-fit items-center gap-1 rounded-lg border border-amber-300 dark:border-amber-700/80 bg-amber-50/80 dark:bg-amber-950/40 px-2 text-xs font-semibold text-amber-800 dark:text-amber-200 transition-colors hover:bg-amber-100/80 dark:hover:bg-amber-950/70 whitespace-nowrap shrink-0"
                 >
-                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-                  <span>Torna alla lista</span>
+                  <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Indietro</span>
                 </button>
 
                 <span
                   aria-hidden="true"
-                  className="hidden sm:block h-5 w-px bg-slate-200 dark:bg-slate-700 mx-0.5"
+                  className="hidden sm:block h-5 w-px bg-slate-200 dark:bg-slate-700"
                 />
 
                 <button
@@ -1765,7 +2043,7 @@ export function RepairDetailView({
                   onClick={() => {
                     if (draft) onDeleteRepair(draft);
                   }}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-red-200 dark:border-red-800 bg-white dark:bg-slate-800 px-2.5 text-[13px] font-medium text-red-600 dark:text-red-400 transition-colors hover:bg-red-50 dark:hover:bg-red-950/60 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
+                  className="inline-flex h-9 items-center gap-1 rounded-lg border border-red-200 dark:border-red-800 bg-white dark:bg-slate-800 px-2 text-xs font-medium text-red-600 dark:text-red-400 transition-colors hover:bg-red-50 dark:hover:bg-red-950/60 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Elimina</span>
@@ -1779,7 +2057,7 @@ export function RepairDetailView({
                   onClick={() => {
                     if (draft) onDuplicateRepair(draft);
                   }}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 px-2.5 text-[13px] font-medium text-indigo-700 dark:text-indigo-300 transition-colors hover:bg-indigo-100 dark:hover:bg-indigo-900/60 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
+                  className="inline-flex h-9 items-center gap-1 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 px-2 text-xs font-medium text-indigo-700 dark:text-indigo-300 transition-colors hover:bg-indigo-100 dark:hover:bg-indigo-900/60 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
                   <CopyPlus className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Duplica scheda</span>
@@ -1787,67 +2065,134 @@ export function RepairDetailView({
 
                 <button
                   type="button"
-                  data-testid="repair-multi-accept-btn"
-                  disabled={actionsDisabled}
-                  title="Crea una nuova scheda mantenendo solo i dati del cliente"
-                  onClick={() => {
-                    if (draft) onMultiAcceptance(draft);
-                  }}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/40 px-2.5 text-[13px] font-medium text-emerald-700 dark:text-emerald-300 transition-colors hover:bg-emerald-100 dark:hover:bg-emerald-900/60 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
-                >
-                  <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Accettazione multipla</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={actionsDisabled}
+                  disabled={actionsDisabled || directPrintingMode !== null}
                   onClick={() => {
                     if (draft) {
-                      if (debounceRef.current) {
-                        clearTimeout(debounceRef.current);
-                        debounceRef.current = null;
-                      }
-                      if (isDirtyRef.current) {
-                        void performSave(false);
-                      }
-                      setPrintMode('accettazione');
+                      void handleTriggerConfiguredPrint('accettazione');
                     }
                   }}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-[13px] font-medium text-slate-700 dark:text-slate-200 transition-colors hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
+                  className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
                   <Printer className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Ricevuta accettazione</span>
+                  <span>
+                    {directPrintingMode === 'accettazione'
+                      ? 'Stampa in corso...'
+                      : 'Ricevuta accettazione'}
+                  </span>
                 </button>
 
                 <button
                   id="rep-print-delivery-btn"
                   type="button"
-                  disabled={!canPrintDeliveryReceipt}
+                  disabled={!canPrintDeliveryReceipt || directPrintingMode !== null}
                   title={
                     !isRepairSectionEnabled
-                      ? 'Abilita il riquadro 5 con il tasto Ripara per sbloccare la stampa'
+                      ? 'Abilita il riquadro 4 con il tasto Ripara per sbloccare la stampa'
                       : repairBilling.totalQuantity < 1
                         ? 'Inserisci almeno 1 quantità nella lista ricambi per stampare la ricevuta di consegna'
                         : 'Ricevuta di consegna'
                   }
                   onClick={() => {
                     if (canPrintDeliveryReceipt && draft) {
-                      if (debounceRef.current) {
-                        clearTimeout(debounceRef.current);
-                        debounceRef.current = null;
-                      }
-                      if (isDirtyRef.current) {
-                        void performSave(false);
-                      }
-                      setPrintMode('consegna');
+                      void handleTriggerConfiguredPrint('consegna');
                     }
                   }}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 text-[13px] font-medium text-slate-700 dark:text-slate-200 transition-colors hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0"
+                  className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0"
                 >
                   <FileCheck className="h-3.5 w-3.5 text-[var(--app-accent)]" aria-hidden="true" />
-                  <span>Ricevuta di consegna</span>
+                  <span>
+                    {directPrintingMode === 'consegna'
+                      ? 'Stampa in corso...'
+                      : 'Ricevuta di consegna'}
+                  </span>
                 </button>
+              </div>
+
+              {/* Stato riparazione (tendina) + Sollecita + Ordina ricambio + Invia comunicazione */}
+              <div
+                data-testid="repair-status-buttons"
+                className="flex w-full flex-wrap items-center justify-center gap-2 pt-0.5"
+              >
+                {orderedStatuses.length > 0 && (
+                  <>
+                    <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Stato riparazione:
+                    </span>
+                    <QuickStatusBadgeMenu
+                      repairId={draft?.id || 'draft-status'}
+                      ticketNumber={draft?.ticketNumber || 'Nuova scheda'}
+                      currentStatusId={draft?.statusId || orderedStatuses[0].id}
+                      statuses={orderedStatuses}
+                      isOpen={statusMenuOpen}
+                      isUpdating={false}
+                      disabled={actionsDisabled}
+                      size="md"
+                      allowReselect
+                      triggerTestId="repair-status-dropdown-btn"
+                      onToggleOpen={(id) => setStatusMenuOpen(Boolean(id))}
+                      onSelectStatus={(st) => handleHeaderStatusClick(st)}
+                    />
+                  </>
+                )}
+
+                {draft && (() => {
+                  const currentStatusObj =
+                    settings.statuses.find((s) => s.id === draft.statusId) ?? draft.statusId;
+                  const overdue =
+                    !isSollecitoClearingStatus(currentStatusObj) &&
+                    isRepairDeliveryOverdue(draft, todayIso);
+                  const urgentActive =
+                    Boolean(draft.urgent) ||
+                    (overdue && !manuallyDismissedOverdueRef.current.has(draft.id));
+                  return (
+                    <button
+                      type="button"
+                      data-testid="repair-detail-sollecita-btn"
+                      aria-pressed={urgentActive}
+                      disabled={actionsDisabled || togglingUrgent}
+                      title={
+                        urgentActive
+                          ? overdue
+                            ? 'Sollecito attivo automaticamente (consegna prevista scaduta) · Clicca per disattivare'
+                            : 'Riparazione sollecitata dal cliente · Clicca per disattivare'
+                          : 'Clicca per segnalare un sollecito del cliente'
+                      }
+                      onClick={() => void handleToggleDetailUrgent()}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-bold tracking-tight transition-colors disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0 ${
+                        urgentActive
+                          ? 'sollecita-flash'
+                          : 'border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-400 hover:bg-slate-200/80 dark:hover:bg-slate-700 hover:text-slate-800 dark:hover:text-slate-100'
+                      }`}
+                    >
+                      <BellRing className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>Sollecita</span>
+                    </button>
+                  );
+                })()}
+
+                {draft && deliveredStatus && (
+                  <button
+                    type="button"
+                    data-testid="repair-detail-consegna-btn"
+                    disabled={actionsDisabled || deliveringHandover || isAlreadyDelivered}
+                    title={
+                      isAlreadyDelivered
+                        ? 'Scheda già in stato Consegnato'
+                        : shouldPrintDeliveryReceiptOnHandover(draft)
+                          ? 'Stampa ricevuta di consegna e imposta lo stato su Consegnato'
+                          : 'Totale 0,00 €: imposta direttamente lo stato su Consegnato'
+                    }
+                    onClick={() => void handleConsegnaClick()}
+                    className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-bold tracking-tight transition-colors disabled:cursor-not-allowed whitespace-nowrap shrink-0 ${
+                      isAlreadyDelivered
+                        ? 'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/35 text-emerald-700/75 dark:text-emerald-300/75 opacity-70'
+                        : 'border-blue-600 dark:border-blue-500 bg-blue-600 dark:bg-blue-600 text-white hover:bg-blue-700 dark:hover:bg-blue-500 disabled:opacity-50'
+                    }`}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{deliveringHandover ? 'Consegna...' : 'Consegna'}</span>
+                  </button>
+                )}
 
                 {onSaveSpare && (() => {
                   const linkedSparesCount = draft
@@ -1864,7 +2209,7 @@ export function RepairDetailView({
                       disabled={actionsDisabled}
                       title="Inserisci un ricambio in Ordini ricambi e accessori collegato a questa scheda"
                       onClick={() => setShowOrderSpareModal(true)}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/45 px-2.5 text-[13px] font-semibold text-amber-800 dark:text-amber-300 transition-colors hover:bg-amber-100 dark:hover:bg-amber-900/60 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/45 px-3 text-xs font-semibold text-amber-800 dark:text-amber-300 transition-colors hover:bg-amber-100 dark:hover:bg-amber-900/60 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
                     >
                       <ShoppingCart
                         className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400"
@@ -1885,186 +2230,34 @@ export function RepairDetailView({
                   data-testid="open-whatsapp-btn"
                   disabled={actionsDisabled}
                   onClick={() => setShowWhatsAppModal(true)}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 px-2.5 text-[13px] font-semibold text-emerald-700 dark:text-emerald-300 transition-colors hover:bg-emerald-100 dark:hover:bg-emerald-900/60 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 px-3 text-xs font-semibold text-emerald-700 dark:text-emerald-300 transition-colors hover:bg-emerald-100 dark:hover:bg-emerald-900/60 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
-                  <WhatsAppIcon className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  <WhatsAppIcon className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                   <span>Invia comunicazione</span>
                 </button>
-
-                <button
-                  type="button"
-                  disabled={isReserving}
-                  onClick={onStartNewAcceptance}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[var(--app-accent)] px-3 text-[13px] font-semibold text-white transition-colors hover:bg-[var(--app-accent-hover)] disabled:cursor-not-allowed disabled:opacity-60 whitespace-nowrap shrink-0"
-                >
-                  <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Nuova accettazione</span>
-                </button>
               </div>
-
-              {/* Riepilogo in un unico rigo centrato sotto i pulsanti azione */}
-              <h2
-                data-testid="repair-header-summary"
-                title={fullSummaryTooltip}
-                className="w-full truncate text-center text-base font-bold leading-snug text-slate-900 dark:text-slate-100"
-              >
-                <span className="font-mono tabular-nums">{summaryTitleLabel}</span>
-                {draft && (
-                  <>
-                    <span aria-hidden="true" className="mx-1.5 text-slate-400 dark:text-slate-500">
-                      ·
-                    </span>
-                    <span className="font-mono tabular-nums">{formattedDateTime}</span>
-                  </>
-                )}
-                <span aria-hidden="true" className="mx-1.5 text-slate-400 dark:text-slate-500">
-                  ·
-                </span>
-                <span>{summaryTailText}</span>
-              </h2>
-
-              {/* Tasti cambia stato sotto il riepilogo riparazione con evidenziazione pulsante dello stato attuale */}
-              {orderedStatuses.length > 0 && (
-                <div
-                  data-testid="repair-status-buttons"
-                  role="group"
-                  aria-label="Cambia stato riparazione"
-                  className="flex w-full flex-wrap items-center justify-center gap-2 pt-0.5"
-                >
-                  {orderedStatuses.map((st) => {
-                    const isActive = draft?.statusId === st.id;
-                    const isKo = isKoRepairStatus(st);
-                    const buttonStyle: CSSProperties = isActive
-                      ? ({
-                          backgroundColor: st.color,
-                          borderColor: st.color,
-                          color: '#FFFFFF',
-                          '--status-pulse-color': st.color,
-                        } as CSSProperties)
-                      : {
-                          borderColor: `${st.color}45`,
-                          backgroundColor: `${st.color}12`,
-                          color: st.color,
-                        };
-                    return (
-                      <button
-                        key={st.id}
-                        type="button"
-                        data-testid={`status-btn-${st.id}`}
-                        data-status-active={isActive ? 'true' : 'false'}
-                        aria-pressed={isActive}
-                        disabled={actionsDisabled}
-                        onClick={() => handleHeaderStatusClick(st)}
-                        title={
-                          isKo
-                            ? 'Imposta KO riparazione e gestisci eventuale costo di diagnosi'
-                            : `Imposta stato: ${st.label}`
-                        }
-                        style={buttonStyle}
-                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-all whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50 ${
-                          isActive
-                            ? 'status-active-pulse ring-2 ring-white/80 dark:ring-slate-900/70 ring-offset-1 ring-offset-white dark:ring-offset-slate-900'
-                            : 'hover:brightness-95 dark:hover:brightness-110'
-                        }`}
-                      >
-                        {isActive && (
-                          <span
-                            aria-hidden="true"
-                            className="h-2 w-2 rounded-full bg-white animate-pulse shrink-0"
-                          />
-                        )}
-                        <StatusIcon iconName={st.icon || 'Clock'} className="h-3.5 w-3.5 shrink-0" />
-                        <span>{st.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
             </div>
-          );
-        })()}
-
-        {/* Fixed uniform grid of box tabs ("levette dei riquadri") with zero scrollbars */}
-        <div
-          role="tablist"
-          aria-label="Sezioni scheda riparazione"
-          data-testid="repair-folder-tabs"
-          className={`grid gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-1.5 shadow-sm ${
-            showHistoryTab
-              ? 'grid-cols-2 sm:grid-cols-4 lg:grid-cols-8'
-              : 'grid-cols-2 sm:grid-cols-4 lg:grid-cols-7'
-          }`}
-        >
-          {sheetTabs.map((tab) => {
-            const isActive = activeTab === tab.id;
-            const isComplete = tabCompletion[tab.id];
-            const hasError = tabHasError[tab.id];
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                id={`repair-tab-${tab.id}`}
-                data-sheet-tab={tab.id}
-                aria-selected={isActive}
-                aria-controls={`repair-panel-${tab.id}`}
-                title={tab.label}
-                onClick={() => handleSelectSheetTab(tab.id)}
-                className={`flex h-9 min-w-0 items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] ${
-                  isActive
-                    ? 'border-[var(--app-accent)] bg-[var(--app-accent)] text-white shadow-xs'
-                    : hasError
-                      ? 'border-red-200 dark:border-red-900/70 bg-red-50/70 dark:bg-red-950/35 text-slate-800 dark:text-slate-100 hover:border-red-300 dark:hover:border-red-800 hover:bg-red-50 dark:hover:bg-red-950/55'
-                      : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/55 text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 hover:bg-slate-100/90 dark:hover:bg-slate-800 hover:text-slate-950 dark:hover:text-white'
-                }`}
-              >
-                <span className="truncate leading-tight">{tab.shortLabel}</span>
-                {hasError ? (
-                  <span
-                    className={`h-2 w-2 shrink-0 rounded-full ${
-                      isActive ? 'bg-red-200 ring-2 ring-white/40' : 'bg-red-500'
-                    }`}
-                    aria-label="Campi obbligatori mancanti"
-                  />
-                ) : isComplete ? (
-                  <CheckCircle2
-                    className={`h-3.5 w-3.5 shrink-0 ${
-                      isActive ? 'text-white' : 'text-emerald-500 dark:text-emerald-400'
-                    }`}
-                    aria-label="Completato"
-                  />
-                ) : null}
-              </button>
-            );
-          })}
-
-          {showHistoryTab && (
-            <button
-              type="button"
-              role="tab"
-              id="repair-tab-history"
-              data-sheet-tab="history"
-              aria-selected={activeTab === 'history'}
-              aria-controls="repair-panel-history"
-              title={`Cronologia operazioni (${operationLogEntries.length})`}
-              onClick={() => handleSelectSheetTab('history')}
-              className={`flex h-9 min-w-0 items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] ${
-                activeTab === 'history'
-                  ? 'border-[var(--app-accent)] bg-[var(--app-accent)] text-white shadow-xs'
-                  : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/55 text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 hover:bg-slate-100/90 dark:hover:bg-slate-800 hover:text-slate-950 dark:hover:text-white'
-              }`}
-            >
-              <History
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  activeTab === 'history' ? 'text-white/90' : 'text-[var(--app-accent)]'
-                }`}
-                aria-hidden="true"
-              />
-              <span className="truncate leading-tight">Cronologia</span>
-            </button>
-          )}
-        </div>
       </div>
+
+      {directPrintToast && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/55 px-4 py-3 text-sm font-medium text-emerald-800 dark:text-emerald-200 no-print"
+        >
+          <span className="inline-flex items-center gap-2">
+            <Printer className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{directPrintToast}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setDirectPrintToast('')}
+            aria-label="Chiudi avviso stampa"
+            className="rounded-md p-1 text-emerald-700 hover:bg-emerald-100 dark:text-emerald-300 dark:hover:bg-emerald-900/60"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {reserveError && (
         <div
@@ -2092,17 +2285,137 @@ export function RepairDetailView({
         </div>
       )}
 
-      {/* Active single sheet card */}
-      <div onKeyDown={handleAcceptanceFormKeyDown} className="flex flex-col no-print">
+      {/* Layout verticale: riquadri compatti (solo primo rigo) a sinistra + contenuto riquadro selezionato a destra */}
+      <div
+        data-testid="repair-split-workspace"
+        className="flex flex-col gap-4 lg:flex-row lg:items-start no-print"
+      >
         <div
-          data-testid="repair-active-sheet"
-          className={`flex flex-col rounded-xl border p-5 sm:p-6 shadow-xs transition-colors ${
-            activeTab === 5 && !isRepairSectionEnabled
-              ? 'border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/60'
-              : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
-          }`}
+          role="tablist"
+          aria-orientation="vertical"
+          aria-label="Riquadri scheda di riparazione"
+          data-testid="repair-boxes-overview"
+          className="flex w-full shrink-0 flex-col gap-1.5 lg:sticky lg:top-[calc(var(--app-topbar-h)+118px)] lg:w-[228px] xl:w-[244px]"
         >
-        {/* Riquadro 1: Riferimento accettazione */}
+          {sheetTabs.map((tab) => {
+            const isActive = activeTab === tab.id;
+            const isComplete = tabCompletion[tab.id];
+            const hasError = tabHasError[tab.id];
+            return (
+              <button
+                key={tab.id}
+                id={`repair-tab-${tab.id}`}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                aria-controls={`repair-panel-${tab.id}`}
+                data-testid={`repair-box-card-${tab.id}`}
+                data-box-complete={isComplete ? 'true' : 'false'}
+                onClick={() => handleSelectSheetTab(tab.id)}
+                className={`group flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                  isActive
+                    ? 'border-[var(--app-accent)] bg-[var(--app-accent)] text-white shadow-xs'
+                    : hasError
+                      ? 'border-red-300 dark:border-red-800 bg-red-50/80 dark:bg-red-950/35 text-slate-900 dark:text-slate-100 hover:border-red-400'
+                      : isComplete
+                        ? 'border-sky-300 dark:border-sky-700 bg-sky-100/90 dark:bg-sky-950/50 text-slate-900 dark:text-slate-100 hover:border-sky-400 dark:hover:border-sky-600 hover:bg-sky-200/75 dark:hover:bg-sky-950/70'
+                        : 'border-slate-300 dark:border-slate-700 bg-slate-100/90 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 hover:border-slate-400 dark:hover:border-slate-600 hover:bg-slate-200/80 dark:hover:bg-slate-800'
+                }`}
+              >
+                <div className="flex min-w-0 items-baseline gap-2">
+                  <span
+                    className={`shrink-0 font-mono text-xs font-bold tabular-nums ${
+                      isActive ? 'text-white/95' : 'text-slate-900 dark:text-slate-100'
+                    }`}
+                  >
+                    {tab.code}
+                  </span>
+                  <span
+                    className={`truncate text-xs font-semibold leading-tight ${
+                      isActive ? 'text-white' : 'text-slate-900 dark:text-slate-100'
+                    }`}
+                  >
+                    {tab.label}
+                  </span>
+                </div>
+                {hasError ? (
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${
+                      isActive ? 'bg-red-200' : 'bg-red-500'
+                    }`}
+                    aria-label="Campi obbligatori mancanti"
+                  />
+                ) : isComplete ? (
+                  <CheckCircle2
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      isActive ? 'text-white' : 'text-emerald-600 dark:text-emerald-400'
+                    }`}
+                    aria-hidden="true"
+                  />
+                ) : null}
+              </button>
+            );
+          })}
+
+          {showHistoryTab && (
+            <button
+              id="repair-tab-history"
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'history'}
+              aria-controls="repair-panel-history"
+              data-testid="repair-box-card-history"
+              onClick={() => handleSelectSheetTab('history')}
+              className={`group flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-colors ${
+                activeTab === 'history'
+                  ? 'border-[var(--app-accent)] bg-[var(--app-accent)] text-white shadow-xs'
+                  : 'border-slate-300 dark:border-slate-700 bg-slate-100/90 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 hover:border-slate-400 dark:hover:border-slate-600 hover:bg-slate-200/80 dark:hover:bg-slate-800'
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <History
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    activeTab === 'history' ? 'text-white' : 'text-slate-800 dark:text-slate-100'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span
+                  className={`truncate text-xs font-semibold leading-tight ${
+                    activeTab === 'history' ? 'text-white' : 'text-slate-900 dark:text-slate-100'
+                  }`}
+                >
+                  Cronologia operazioni
+                </span>
+              </div>
+            </button>
+          )}
+        </div>
+
+        {/* Contenuto del riquadro selezionato (tutto lo spazio alla destra dei riquadri) */}
+        <div
+          data-testid="repair-active-box-container"
+          onKeyDown={handleAcceptanceFormKeyDown}
+          className="min-w-0 flex-1 space-y-3"
+        >
+
+              <div
+                data-testid="repair-active-sheet"
+                data-preserve-surface={activeTab === 7 && draft && !isReserving ? 'true' : undefined}
+                style={
+                  activeTab === 7 && draft && !isReserving
+                    ? {
+                        borderColor: `${activeSummaryStatusColor}55`,
+                        backgroundImage: `linear-gradient(${activeSummaryStatusColor}24, ${activeSummaryStatusColor}24)`,
+                      }
+                    : undefined
+                }
+                className={`flex flex-col rounded-xl border p-5 sm:p-7 shadow-xs transition-colors ${
+                  activeTab === 4 && !isRepairSectionEnabled
+                    ? 'border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/60'
+                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900'
+                }`}
+              >
+        {/* Riquadro 1: Accettazione e dati cliente (Dati cliente in alto + Riferimento accettazione sotto) */}
         {activeTab === 1 && (
         <section
           id="repair-panel-1"
@@ -2112,7 +2425,7 @@ export function RepairDetailView({
           className="flex flex-col"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3.5">
-            <div className="flex items-baseline gap-2.5">
+            <div className="flex items-baseline gap-2.5 min-w-0">
               <span className="font-mono text-sm font-bold tabular-nums text-[var(--app-accent)]">
                 01
               </span>
@@ -2123,122 +2436,7 @@ export function RepairDetailView({
                 id="box-1-heading"
                 className="text-base font-semibold tracking-tight text-slate-900 dark:text-slate-100"
               >
-                Riferimento accettazione
-              </h3>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Non editabile</span>
-              </span>
-            </div>
-          </div>
-
-          {isReserving || !draft ? (
-            <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3 animate-pulse" aria-busy="true">
-              <div>
-                <div className="h-4 w-40 rounded bg-slate-200 dark:bg-slate-800" />
-                <div className="mt-2 h-12 w-full rounded-lg bg-slate-100 dark:bg-slate-800/80" />
-              </div>
-              <div>
-                <div className="h-4 w-52 rounded bg-slate-200 dark:bg-slate-800" />
-                <div className="mt-2 h-12 w-full rounded-lg bg-slate-100 dark:bg-slate-800/80" />
-              </div>
-              <div>
-                <div className="h-4 w-44 rounded bg-slate-200 dark:bg-slate-800" />
-                <div className="mt-2 h-12 w-full rounded-lg bg-slate-100 dark:bg-slate-800/80" />
-              </div>
-            </div>
-          ) : (
-            <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
-              {/* Campo 0 (a sinistra del progressivo): Barcode del numero progressivo */}
-              <TicketBarcodeField ticketNumber={draft.ticketNumber} />
-
-              {/* Campo 1: Numero progressivo di riparazione */}
-              <div>
-                <label
-                  htmlFor="rep-ticket-number"
-                  className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300"
-                >
-                  <Hash className="h-3.5 w-3.5 text-slate-400 dark:text-slate-500" aria-hidden="true" />
-                  <span>Numero progressivo di riparazione</span>
-                </label>
-                <div className="relative mt-1.5">
-                  <input
-                    id="rep-ticket-number"
-                    type="text"
-                    value={draft.ticketNumber}
-                    readOnly
-                    aria-readonly="true"
-                    className="h-[48px] w-full cursor-not-allowed select-all rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 pl-3.5 pr-10 font-mono text-base font-bold tabular-nums tracking-tight text-slate-900 dark:text-slate-100 focus:border-slate-300 dark:focus:border-slate-600 focus:outline-none"
-                  />
-                  <Lock
-                    className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-slate-500"
-                    aria-hidden="true"
-                  />
-                </div>
-                <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-                  Progressivo annuale automatico (formato 1-{currentYear}), valido fino al 31 dicembre · Riparte da 1 il 1° gennaio.
-                </p>
-              </div>
-
-              {/* Campo 2: Data e ora accettazione */}
-              <div>
-                <label
-                  htmlFor="rep-acceptance-datetime"
-                  className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300"
-                >
-                  <CalendarClock
-                    className="h-3.5 w-3.5 text-slate-400 dark:text-slate-500"
-                    aria-hidden="true"
-                  />
-                  <span>Data e ora accettazione</span>
-                </label>
-                <div className="relative mt-1.5">
-                  <input
-                    id="rep-acceptance-datetime"
-                    type="text"
-                    value={formattedDateTime}
-                    readOnly
-                    aria-readonly="true"
-                    className="h-[48px] w-full cursor-not-allowed select-all rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 pl-3.5 pr-10 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100 focus:border-slate-300 dark:focus:border-slate-600 focus:outline-none"
-                  />
-                  <Lock
-                    className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-slate-500"
-                    aria-hidden="true"
-                  />
-                </div>
-                <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-                  Inserita automaticamente all’apertura della scheda · Non modificabile.
-                </p>
-              </div>
-            </div>
-          )}
-        </section>
-        )}
-
-        {/* Riquadro 2: Dati cliente */}
-        {activeTab === 2 && (
-        <section
-          id="repair-panel-2"
-          role="tabpanel"
-          aria-labelledby="repair-tab-2"
-          data-box-section="2"
-          className="flex flex-col"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3.5">
-            <div className="flex items-baseline gap-2.5 min-w-0">
-              <span className="font-mono text-sm font-bold tabular-nums text-[var(--app-accent)]">
-                02
-              </span>
-              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
-                /
-              </span>
-              <h3
-                id="box-2-heading"
-                className="text-base font-semibold tracking-tight text-slate-900 dark:text-slate-100"
-              >
-                Dati cliente
+                Accettazione e dati cliente
               </h3>
             </div>
 
@@ -2268,8 +2466,15 @@ export function RepairDetailView({
             </div>
           </div>
 
+          {/* Parte superiore: Dati cliente */}
+          <div className="mt-4">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+              Dati cliente
+            </h4>
+          </div>
+
           {isReserving || !draft ? (
-            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 animate-pulse" aria-busy="true">
+            <div className="mt-3.5 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 animate-pulse" aria-busy="true">
               {Array.from({ length: 4 }).map((_, idx) => (
                 <div key={idx}>
                   <div className="h-4 w-24 rounded bg-slate-200 dark:bg-slate-800" />
@@ -2286,7 +2491,7 @@ export function RepairDetailView({
               </div>
             </div>
           ) : (
-            <div className="mt-4 space-y-4">
+            <div className="mt-3.5 space-y-4">
               {/* Selectable customer list from Rubrica */}
               {showDirectoryList && (
                 <div
@@ -2800,28 +3005,118 @@ export function RepairDetailView({
               </div>
             </div>
           )}
+
+          {/* Parte inferiore: Riferimento accettazione (senza barcode, mantenuto in stampa) */}
+          <div
+            data-testid="acceptance-reference-subpanel"
+            className="mt-5 rounded-xl border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-800/35 p-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200/80 dark:border-slate-700/70">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                Riferimento accettazione
+              </h4>
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Non editabile</span>
+              </span>
+            </div>
+
+            {isReserving || !draft ? (
+              <div className="mt-3.5 grid grid-cols-1 gap-4 md:grid-cols-2 animate-pulse" aria-busy="true">
+                <div>
+                  <div className="h-4 w-52 rounded bg-slate-200 dark:bg-slate-800" />
+                  <div className="mt-2 h-11 w-full rounded-lg bg-slate-100 dark:bg-slate-800/80" />
+                </div>
+                <div>
+                  <div className="h-4 w-44 rounded bg-slate-200 dark:bg-slate-800" />
+                  <div className="mt-2 h-11 w-full rounded-lg bg-slate-100 dark:bg-slate-800/80" />
+                </div>
+              </div>
+            ) : (
+              <div className="mt-3.5 grid grid-cols-1 gap-4 md:grid-cols-2">
+                {/* Campo 1: Numero progressivo di riparazione */}
+                <div>
+                  <label
+                    htmlFor="rep-ticket-number"
+                    className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300"
+                  >
+                    <Hash className="h-3.5 w-3.5 text-slate-400 dark:text-slate-500" aria-hidden="true" />
+                    <span>Numero progressivo di riparazione</span>
+                  </label>
+                  <div className="relative mt-1.5">
+                    <input
+                      id="rep-ticket-number"
+                      type="text"
+                      value={draft.ticketNumber}
+                      readOnly
+                      aria-readonly="true"
+                      className="h-[44px] w-full cursor-not-allowed select-all rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/70 pl-3.5 pr-10 font-mono text-base font-bold tabular-nums tracking-tight text-slate-900 dark:text-slate-100 focus:border-slate-300 dark:focus:border-slate-600 focus:outline-none"
+                    />
+                    <Lock
+                      className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-slate-500"
+                      aria-hidden="true"
+                    />
+                  </div>
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    Progressivo annuale automatico (formato 1-{currentYear}), valido fino al 31 dicembre · Riparte da 1 il 1° gennaio.
+                  </p>
+                </div>
+
+                {/* Campo 2: Data e ora accettazione */}
+                <div>
+                  <label
+                    htmlFor="rep-acceptance-datetime"
+                    className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300"
+                  >
+                    <CalendarClock
+                      className="h-3.5 w-3.5 text-slate-400 dark:text-slate-500"
+                      aria-hidden="true"
+                    />
+                    <span>Data e ora accettazione</span>
+                  </label>
+                  <div className="relative mt-1.5">
+                    <input
+                      id="rep-acceptance-datetime"
+                      type="text"
+                      value={formattedDateTime}
+                      readOnly
+                      aria-readonly="true"
+                      className="h-[44px] w-full cursor-not-allowed select-all rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/70 pl-3.5 pr-10 font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100 focus:border-slate-300 dark:focus:border-slate-600 focus:outline-none"
+                    />
+                    <Lock
+                      className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-slate-500"
+                      aria-hidden="true"
+                    />
+                  </div>
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    Inserita automaticamente all’apertura della scheda · Non modificabile.
+                  </p>
+                </div>
+              </div>
+            )}
+          </div>
         </section>
         )}
 
-        {/* Riquadro 3: Dati del dispositivo */}
-        {activeTab === 3 && (
+        {/* Riquadro 2: Dati del dispositivo */}
+        {activeTab === 2 && (
         <section
-          id="repair-panel-3"
+          id="repair-panel-2"
           role="tabpanel"
-          aria-labelledby="repair-tab-3"
-          data-box-section="3"
+          aria-labelledby="repair-tab-2"
+          data-box-section="2"
           className="flex flex-col"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3.5">
             <div className="flex items-baseline gap-2.5 min-w-0">
               <span className="font-mono text-sm font-bold tabular-nums text-[var(--app-accent)]">
-                03
+                02
               </span>
               <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
                 /
               </span>
               <h3
-                id="box-3-heading"
+                id="box-2-heading"
                 className="text-base font-semibold tracking-tight text-slate-900 dark:text-slate-100"
               >
                 Dati del dispositivo
@@ -2913,6 +3208,7 @@ export function RepairDetailView({
                         aria-invalid={isFieldInvalid('deviceType')}
                         value={draft.deviceType || ''}
                         onFocus={() => {
+                          deviceTypeFocusRef.current = draft.deviceType || '';
                           if (
                             (draft.deviceType || '').trim().length > 0 ||
                             visibleSuggestedDeviceTypes.length === 0
@@ -2925,6 +3221,13 @@ export function RepairDetailView({
                           markFieldTouched('deviceType');
                           setDeviceTypeDropdownOpen(false);
                           setDeviceTypeActiveIndex(-1);
+                          const currentVal = (draft.deviceType || '').trim();
+                          if (currentVal && currentVal !== deviceTypeFocusRef.current.trim()) {
+                            promptAddPresetIfMissing({
+                              key: 'deviceTypes',
+                              value: currentVal,
+                            });
+                          }
                         }}
                         onChange={(e) => {
                           const nextValue = e.target.value;
@@ -2956,7 +3259,9 @@ export function RepairDetailView({
                             if (chosen) {
                               e.preventDefault();
                               handleSelectDeviceTypeSuggestion(chosen);
-                              focusNextRequiredField(e.currentTarget);
+                              focusNextRequiredField(e.currentTarget, {
+                                'rep-device-type': chosen,
+                              });
                             }
                           } else if (e.key === 'Escape' && deviceTypeDropdownOpen) {
                             e.preventDefault();
@@ -3078,6 +3383,7 @@ export function RepairDetailView({
                         aria-invalid={isFieldInvalid('brand')}
                         value={draft.brand}
                         onFocus={() => {
+                          brandFocusRef.current = draft.brand;
                           if (draft.brand.trim().length > 0 || visibleSuggestedBrands.length === 0) {
                             setBrandDropdownOpen(true);
                             setBrandActiveIndex(-1);
@@ -3087,6 +3393,13 @@ export function RepairDetailView({
                           markFieldTouched('brand');
                           setBrandDropdownOpen(false);
                           setBrandActiveIndex(-1);
+                          const currentVal = draft.brand.trim();
+                          if (currentVal && currentVal !== brandFocusRef.current.trim()) {
+                            promptAddPresetIfMissing({
+                              key: 'deviceBrands',
+                              value: currentVal,
+                            });
+                          }
                         }}
                         onChange={(e) => {
                           const nextValue = e.target.value;
@@ -3116,7 +3429,7 @@ export function RepairDetailView({
                             if (chosen) {
                               e.preventDefault();
                               handleSelectBrandSuggestion(chosen);
-                              focusNextRequiredField(e.currentTarget);
+                              focusNextRequiredField(e.currentTarget, { 'rep-brand': chosen });
                             }
                           } else if (e.key === 'Escape' && brandDropdownOpen) {
                             e.preventDefault();
@@ -3237,14 +3550,14 @@ export function RepairDetailView({
                     )}
                   </div>
 
-                  {/* 4. IMEI / Seriale (max 15 caratteri) */}
+                  {/* 4. IMEI / Seriale (max 15 caratteri, obbligatorio per stato Consegnato) */}
                   <div>
                     <div className="flex items-center justify-between gap-2">
                       <label
                         htmlFor="rep-imei"
                         className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
                       >
-                        IMEI / Seriale
+                        IMEI / Seriale <span className="text-red-500">*</span>
                       </label>
                       <span
                         className={`font-mono text-[11px] tabular-nums ${
@@ -3260,16 +3573,31 @@ export function RepairDetailView({
                       <input
                         id="rep-imei"
                         type="text"
+                        aria-required="true"
+                        aria-invalid={
+                          imeiDeliveryError && !hasValidImeiOrSerialForDelivery(draft.imeiOrSerial)
+                        }
                         maxLength={IMEI_MAX_LENGTH}
                         value={draft.imeiOrSerial}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const nextImei = sanitizeImeiOrSerial(e.target.value);
+                          if (hasValidImeiOrSerialForDelivery(nextImei)) {
+                            setImeiDeliveryError(false);
+                            setValidationError((prev) =>
+                              prev === DELIVERED_IMEI_REQUIRED_ERROR ? '' : prev
+                            );
+                          }
                           updateDraft((p) => ({
                             ...p,
-                            imeiOrSerial: sanitizeImeiOrSerial(e.target.value),
-                          }))
-                        }
-                        placeholder="Max 15 caratteri"
-                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 font-mono text-sm tabular-nums text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[var(--app-accent)] focus:outline-none focus:ring-2 focus:ring-[var(--app-accent)]/15"
+                            imeiOrSerial: nextImei,
+                          }));
+                        }}
+                        placeholder="Obbligatorio per consegna (max 15 caratteri)"
+                        className={`w-full rounded-lg border bg-white dark:bg-slate-800 px-3 py-2 font-mono text-sm tabular-nums text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 ${
+                          imeiDeliveryError && !hasValidImeiOrSerialForDelivery(draft.imeiOrSerial)
+                            ? 'border-red-400 dark:border-red-500 focus:border-red-500 focus:ring-red-500/15'
+                            : 'border-slate-300 dark:border-slate-700 focus:border-[var(--app-accent)] focus:ring-[var(--app-accent)]/15'
+                        }`}
                       />
                       {onSearchByImei && (
                         <button
@@ -3292,6 +3620,14 @@ export function RepairDetailView({
                         </button>
                       )}
                     </div>
+                    {imeiDeliveryError && !hasValidImeiOrSerialForDelivery(draft.imeiOrSerial) && (
+                      <p
+                        data-testid="rep-imei-required-error"
+                        className="mt-1 text-xs font-medium text-red-600 dark:text-red-400"
+                      >
+                        Inserisci almeno 1 carattere per impostare lo stato su Consegnato
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -3361,6 +3697,7 @@ export function RepairDetailView({
                     </label>
                     <input
                       id="rep-unlock-code"
+                      data-allow-unlock-symbols="true"
                       type="text"
                       disabled={Boolean(draft.unlockCodePrivacy)}
                       value={draft.unlockCodePrivacy ? '' : draft.unlockCode}
@@ -3423,7 +3760,7 @@ export function RepairDetailView({
                 <div className="flex flex-col gap-2.5 sm:flex-row sm:items-stretch">
                   <textarea
                     id="rep-aesthetic-notes"
-                    rows={3}
+                    rows={4}
                     value={
                       typeof draft.aestheticNotes === 'string'
                         ? draft.aestheticNotes
@@ -3433,10 +3770,10 @@ export function RepairDetailView({
                       updateDraft((p) => ({ ...p, aestheticNotes: e.target.value }))
                     }
                     placeholder="Annota graffi, crepe vetro, ammaccature scocca, vetro fotocamera lesionato o altri segni riscontrati..."
-                    className="min-h-[80px] w-full flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[var(--app-accent)] focus:outline-none focus:ring-2 focus:ring-[var(--app-accent)]/15"
+                    className="min-h-[124px] w-full flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[var(--app-accent)] focus:outline-none focus:ring-2 focus:ring-[var(--app-accent)]/15"
                   />
 
-                  <div className="flex flex-row gap-2 sm:w-44 sm:shrink-0 sm:flex-col">
+                  <div className="flex flex-row flex-wrap gap-2 sm:w-48 sm:shrink-0 sm:flex-col sm:flex-nowrap">
                     <button
                       type="button"
                       data-testid="attach-photo-qr-btn"
@@ -3461,6 +3798,27 @@ export function RepairDetailView({
                           ? ` (${draft.aestheticPhotos?.length})`
                           : ''}
                       </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="send-aesthetic-proof-whatsapp-btn"
+                      disabled={isReserving || !draft.id}
+                      title="Invia in tempo reale al cliente la prova delle condizioni del dispositivo su WhatsApp"
+                      onClick={() => {
+                        if (debounceRef.current) {
+                          clearTimeout(debounceRef.current);
+                          debounceRef.current = null;
+                        }
+                        if (isDirtyRef.current) {
+                          void performSave(false);
+                        }
+                        setShowAestheticProofModal(true);
+                      }}
+                      className="inline-flex h-9 flex-1 sm:flex-none sm:w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-700 disabled:opacity-60 whitespace-nowrap"
+                    >
+                      <WhatsAppIcon className="h-3.5 w-3.5 shrink-0" />
+                      <span>Invia su WhatsApp</span>
                     </button>
                   </div>
                 </div>
@@ -3493,25 +3851,25 @@ export function RepairDetailView({
         </section>
         )}
 
-        {/* Riquadro 4: Descrizione del guasto */}
-        {activeTab === 4 && (
+        {/* Riquadro 3: Descrizione del guasto */}
+        {activeTab === 3 && (
         <section
-          id="repair-panel-4"
+          id="repair-panel-3"
           role="tabpanel"
-          aria-labelledby="repair-tab-4"
-          data-box-section="4"
+          aria-labelledby="repair-tab-3"
+          data-box-section="3"
           className="flex flex-col"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3.5">
             <div className="flex items-baseline gap-2.5 min-w-0">
               <span className="font-mono text-sm font-bold tabular-nums text-[var(--app-accent)]">
-                04
+                03
               </span>
               <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
                 /
               </span>
               <h3
-                id="box-4-heading"
+                id="box-3-heading"
                 className="text-base font-semibold tracking-tight text-slate-900 dark:text-slate-100"
               >
                 Descrizione del guasto
@@ -3618,6 +3976,7 @@ export function RepairDetailView({
                     aria-controls="rep-fault-suggestions-listbox"
                     value={draft.reportedIssue}
                     onFocus={() => {
+                      issueFocusRef.current = draft.reportedIssue;
                       if (
                         activeFaultQuery.length > 0 ||
                         visibleSuggestedQuickFaults.length === 0
@@ -3629,6 +3988,15 @@ export function RepairDetailView({
                     onBlur={() => {
                       setFaultDropdownOpen(false);
                       setFaultActiveIndex(-1);
+                      if (
+                        draft.reportedIssue.trim() &&
+                        draft.reportedIssue.trim() !== issueFocusRef.current.trim()
+                      ) {
+                        promptAddPresetSegmentsIfMissing({
+                          key: 'quickFaults',
+                          text: draft.reportedIssue,
+                        });
+                      }
                     }}
                     onChange={(e) => {
                       const nextValue = e.target.value;
@@ -3822,246 +4190,309 @@ export function RepairDetailView({
                 </div>
               </div>
 
-              {/* Dates, Economic Details & Warranty Flags on a single rebalanced aligned row */}
-              <div className="grid grid-cols-1 gap-3 border-t border-slate-100 dark:border-slate-800 pt-4 sm:grid-cols-2 lg:grid-cols-[minmax(130px,1.05fr)_minmax(130px,1.05fr)_minmax(190px,1.55fr)_minmax(102px,0.85fr)_minmax(240px,2.95fr)] items-end">
-                {/* 2. Data di ingresso */}
-                <div className="min-w-0">
-                  <label
-                    htmlFor="rep-entry-date"
-                    className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300"
-                  >
-                    <Calendar className="h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-slate-500" aria-hidden="true" />
-                    <span className="truncate">Data di ingresso</span>
-                  </label>
-                  <input
-                    id="rep-entry-date"
-                    type="date"
-                    value={draft.entryDate ?? getItalianDateInputValue(draft.createdAt)}
-                    onChange={(e) => updateDraft((p) => ({ ...p, entryDate: e.target.value }))}
-                    className="mt-1.5 h-[38px] w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-2 font-mono text-sm tabular-nums text-slate-900 dark:text-slate-100 focus:border-[var(--app-accent)] focus:outline-none focus:ring-2 focus:ring-[var(--app-accent)]/15"
-                  />
-                </div>
-
-                {/* 3. Data prevista consegna */}
-                <div className="min-w-0">
-                  <label
-                    htmlFor="rep-estimated-delivery-date"
-                    className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300"
-                  >
-                    <CalendarClock
-                      className="h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-slate-500"
-                      aria-hidden="true"
+              {/* Riga 1: Data di ingresso, Data prevista consegna, Garanzia · Riga 2: Campi preventivo */}
+              <div className="space-y-3 border-t border-slate-100 dark:border-slate-800 pt-4">
+                {/* Riga 1: Data di ingresso, Data prevista consegna e Garanzia */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(150px,0.85fr)_minmax(170px,0.95fr)_minmax(340px,2.2fr)] items-end">
+                  {/* 1. Data di ingresso */}
+                  <div className="min-w-0">
+                    <label
+                      htmlFor="rep-entry-date"
+                      className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      <Calendar className="h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-slate-500" aria-hidden="true" />
+                      <span className="truncate">Data di ingresso</span>
+                    </label>
+                    <input
+                      id="rep-entry-date"
+                      type="date"
+                      value={draft.entryDate ?? getItalianDateInputValue(draft.createdAt)}
+                      onChange={(e) => updateDraft((p) => ({ ...p, entryDate: e.target.value }))}
+                      className="mt-1.5 h-[38px] w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-2 font-mono text-sm tabular-nums text-slate-900 dark:text-slate-100 focus:border-[var(--app-accent)] focus:outline-none focus:ring-2 focus:ring-[var(--app-accent)]/15"
                     />
-                    <span className="truncate">Data prevista consegna</span>
-                  </label>
-                  <input
-                    id="rep-estimated-delivery-date"
-                    type="date"
-                    value={draft.estimatedDeliveryDate || ''}
-                    onChange={(e) =>
-                      updateDraft((p) => ({ ...p, estimatedDeliveryDate: e.target.value }))
-                    }
-                    className="mt-1.5 h-[38px] w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-2 font-mono text-sm tabular-nums text-slate-900 dark:text-slate-100 focus:border-[var(--app-accent)] focus:outline-none focus:ring-2 focus:ring-[var(--app-accent)]/15"
-                  />
+                  </div>
+
+                  {/* 2. Data prevista consegna */}
+                  <div className="min-w-0">
+                    <label
+                      htmlFor="rep-estimated-delivery-date"
+                      className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      <CalendarClock
+                        className="h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-slate-500"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">Data prevista consegna</span>
+                    </label>
+                    <input
+                      id="rep-estimated-delivery-date"
+                      type="date"
+                      value={draft.estimatedDeliveryDate || ''}
+                      onChange={(e) =>
+                        updateDraft((p) => ({ ...p, estimatedDeliveryDate: e.target.value }))
+                      }
+                      className="mt-1.5 h-[38px] w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-2 font-mono text-sm tabular-nums text-slate-900 dark:text-slate-100 focus:border-[var(--app-accent)] focus:outline-none focus:ring-2 focus:ring-[var(--app-accent)]/15"
+                    />
+                  </div>
+
+                  {/* 3. Flag Garanzia */}
+                  <div className="min-w-0 sm:col-span-2 lg:col-span-1">
+                    <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      <ShieldCheck
+                        className="h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-slate-500"
+                        aria-hidden="true"
+                      />
+                      <span>Garanzia</span>
+                    </span>
+                    <div
+                      className="mt-1.5 flex flex-wrap items-center gap-1.5"
+                      role="group"
+                      aria-label="Flag garanzia"
+                    >
+                      <label
+                        htmlFor="rep-warranty-90-days"
+                        className={`inline-flex h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors select-none whitespace-nowrap ${
+                          draft.warranty90Days
+                            ? 'border-amber-400 dark:border-amber-600 bg-amber-50 dark:bg-amber-950/50 font-semibold text-amber-800 dark:text-amber-200'
+                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-medium text-slate-700 dark:text-slate-200 hover:border-slate-400 dark:hover:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-700/70'
+                        }`}
+                      >
+                        <input
+                          id="rep-warranty-90-days"
+                          data-testid="flag-warranty-90-days"
+                          type="checkbox"
+                          checked={Boolean(draft.warranty90Days)}
+                          onChange={(e) =>
+                            updateDraft((p) => ({ ...p, warranty90Days: e.target.checked }))
+                          }
+                          className="h-3.5 w-3.5 cursor-pointer rounded border-slate-300 dark:border-slate-600 accent-amber-600 dark:accent-amber-500"
+                        />
+                        <span>Garanzia 90gg</span>
+                      </label>
+
+                      <label
+                        htmlFor="rep-warranty-purchase"
+                        className={`inline-flex h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors select-none whitespace-nowrap ${
+                          draft.warrantyPurchase
+                            ? 'border-amber-400 dark:border-amber-600 bg-amber-50 dark:bg-amber-950/50 font-semibold text-amber-800 dark:text-amber-200'
+                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-medium text-slate-700 dark:text-slate-200 hover:border-slate-400 dark:hover:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-700/70'
+                        }`}
+                      >
+                        <input
+                          id="rep-warranty-purchase"
+                          data-testid="flag-warranty-purchase"
+                          type="checkbox"
+                          checked={Boolean(draft.warrantyPurchase)}
+                          onChange={(e) =>
+                            updateDraft((p) => ({ ...p, warrantyPurchase: e.target.checked }))
+                          }
+                          className="h-3.5 w-3.5 cursor-pointer rounded border-slate-300 dark:border-slate-600 accent-amber-600 dark:accent-amber-500"
+                        />
+                        <span>Garanzia acquisto</span>
+                      </label>
+
+                      <label
+                        htmlFor="rep-warranty-ext"
+                        className={`inline-flex h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors select-none whitespace-nowrap ${
+                          draft.warrantyExternalManagement
+                            ? 'border-amber-400 dark:border-amber-600 bg-amber-50 dark:bg-amber-950/50 font-semibold text-amber-800 dark:text-amber-200'
+                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-medium text-slate-700 dark:text-slate-200 hover:border-slate-400 dark:hover:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-700/70'
+                        }`}
+                      >
+                        <input
+                          id="rep-warranty-ext"
+                          data-testid="flag-warranty-ext"
+                          type="checkbox"
+                          checked={Boolean(draft.warrantyExternalManagement)}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setShowExternalWarrantyFeeModal(true);
+                            } else {
+                              updateDraft((p) => ({
+                                ...p,
+                                warrantyExternalManagement: false,
+                              }));
+                            }
+                          }}
+                          className="h-3.5 w-3.5 cursor-pointer rounded border-slate-300 dark:border-slate-600 accent-amber-600 dark:accent-amber-500"
+                        />
+                        <span>Gestione garanzia ext</span>
+                      </label>
+                    </div>
+                  </div>
                 </div>
 
-                {/* 4. Preventivo € + tasto Confermato accanto */}
-                <div className="min-w-0">
-                  <label
-                    htmlFor="rep-quote-amount"
-                    className="block truncate text-xs font-semibold text-slate-700 dark:text-slate-300"
-                  >
-                    Preventivo €
-                  </label>
-                  <div className="mt-1.5 flex items-center gap-1.5">
-                    <div className="relative min-w-0 flex-1">
+                {/* Riga 2: Descrizione preventivo, Preventivo € (Accettato/Rifiutato) e Acconto versato € */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(240px,2.2fr)_minmax(285px,1.55fr)_minmax(130px,0.75fr)] items-end">
+                  {/* 4. Descrizione preventivo (ricambi o tipo di riparazione necessaria) */}
+                  <div className="min-w-0 sm:col-span-2 lg:col-span-1">
+                    <label
+                      htmlFor="rep-quote-description"
+                      className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      <Wrench
+                        className="h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-slate-500"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">Descrizione preventivo</span>
+                    </label>
+                    <input
+                      id="rep-quote-description"
+                      data-testid="rep-quote-description"
+                      type="text"
+                      maxLength={500}
+                      value={draft.quoteDescription || ''}
+                      onChange={(e) =>
+                        updateDraft((p) => ({ ...p, quoteDescription: e.target.value }))
+                      }
+                      placeholder="Ricambi o tipo di riparazione necessaria..."
+                      className="mt-1.5 h-[38px] w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[var(--app-accent)] focus:outline-none focus:ring-2 focus:ring-[var(--app-accent)]/15"
+                    />
+                  </div>
+
+                  {/* 5. Preventivo € + tasti Accettato (verde) e Rifiutato (rosso) */}
+                  <div className="min-w-0">
+                    <label
+                      htmlFor="rep-quote-amount"
+                      className="block truncate text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      Preventivo €
+                    </label>
+                    <div className="mt-1.5 flex items-center gap-1.5">
+                      <div className="relative min-w-[78px] flex-1">
+                        <Euro
+                          className="pointer-events-none absolute left-2 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-slate-500"
+                          aria-hidden="true"
+                        />
+                        <EuroPriceInput
+                          id="rep-quote-amount"
+                          value={draft.quoteAmount}
+                          onValueChange={(amount) => {
+                            updateDraft((p) => ({
+                              ...p,
+                              quoteAmount: amount > 0 ? amount : undefined,
+                            }));
+                          }}
+                          placeholder="0,00"
+                          className="h-[38px] w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 py-2 pl-7 pr-2 font-mono text-sm tabular-nums text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[var(--app-accent)] focus:outline-none focus:ring-2 focus:ring-[var(--app-accent)]/15"
+                        />
+                      </div>
+
+                      <button
+                        id="rep-quote-confirmed-btn"
+                        data-testid="rep-quote-accepted-btn"
+                        type="button"
+                        aria-pressed={Boolean(draft.quoteConfirmed)}
+                        onClick={() =>
+                          updateDraft((p) => ({
+                            ...p,
+                            quoteConfirmed: !p.quoteConfirmed,
+                            quoteRejected: false,
+                          }))
+                        }
+                        className={`inline-flex h-[38px] items-center gap-1 rounded-lg border px-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                          draft.quoteConfirmed
+                            ? 'border-emerald-600 dark:border-emerald-500 bg-emerald-600 text-white hover:bg-emerald-700 dark:hover:bg-emerald-500'
+                            : 'border-emerald-300 dark:border-emerald-700 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:border-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
+                        }`}
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Accettato</span>
+                      </button>
+
+                      <button
+                        id="rep-quote-rejected-btn"
+                        data-testid="rep-quote-rejected-btn"
+                        type="button"
+                        aria-pressed={Boolean(draft.quoteRejected && !draft.quoteConfirmed)}
+                        onClick={() =>
+                          updateDraft((p) => ({
+                            ...p,
+                            quoteRejected: !p.quoteRejected,
+                            quoteConfirmed: false,
+                          }))
+                        }
+                        className={`inline-flex h-[38px] items-center gap-1 rounded-lg border px-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                          draft.quoteRejected && !draft.quoteConfirmed
+                            ? 'border-red-600 dark:border-red-500 bg-red-600 text-white hover:bg-red-700 dark:hover:bg-red-500'
+                            : 'border-red-300 dark:border-red-700 bg-red-50/70 dark:bg-red-950/40 text-red-700 dark:text-red-300 hover:border-red-400 hover:bg-red-100 dark:hover:bg-red-900/60'
+                        }`}
+                      >
+                        <XCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>Rifiutato</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 6. Acconto versato € */}
+                  <div className="min-w-0">
+                    <label
+                      htmlFor="rep-deposit-amount"
+                      className="block truncate text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      Acconto versato €
+                    </label>
+                    <div className="relative mt-1.5">
                       <Euro
                         className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-slate-500"
                         aria-hidden="true"
                       />
                       <EuroPriceInput
-                        id="rep-quote-amount"
-                        value={draft.quoteAmount}
+                        id="rep-deposit-amount"
+                        value={draft.depositAmount}
                         onValueChange={(amount) => {
                           updateDraft((p) => ({
                             ...p,
-                            quoteAmount: amount > 0 ? amount : undefined,
+                            depositAmount: amount > 0 ? amount : undefined,
                           }));
                         }}
                         placeholder="0,00"
                         className="h-[38px] w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 py-2 pl-8 pr-2 font-mono text-sm tabular-nums text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[var(--app-accent)] focus:outline-none focus:ring-2 focus:ring-[var(--app-accent)]/15"
                       />
                     </div>
-
-                    <button
-                      id="rep-quote-confirmed-btn"
-                      type="button"
-                      aria-pressed={Boolean(draft.quoteConfirmed)}
-                      onClick={() =>
-                        updateDraft((p) => ({ ...p, quoteConfirmed: !p.quoteConfirmed }))
-                      }
-                      className={`inline-flex h-[38px] items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                        draft.quoteConfirmed
-                          ? 'border-emerald-600 dark:border-emerald-500 bg-emerald-600 dark:bg-emerald-600 text-white hover:bg-emerald-700 dark:hover:bg-emerald-500'
-                          : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-slate-400 dark:hover:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span>Confermato</span>
-                    </button>
                   </div>
+
+                  {typeof draft.quoteAmount === 'number' &&
+                    draft.quoteAmount > 0 &&
+                    typeof draft.depositAmount === 'number' &&
+                    draft.depositAmount > 0 && (
+                      <div className="col-span-full flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-800/40 px-3.5 py-2 text-xs">
+                        <span className="font-medium text-slate-600 dark:text-slate-300">
+                          Residuo da saldare
+                        </span>
+                        <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                          {formatEuro(Math.max(0, draft.quoteAmount - draft.depositAmount))}
+                        </span>
+                      </div>
+                    )}
                 </div>
-
-                {/* 5. Acconto versato € */}
-                <div className="min-w-0">
-                  <label
-                    htmlFor="rep-deposit-amount"
-                    className="block truncate text-xs font-semibold text-slate-700 dark:text-slate-300"
-                  >
-                    Acconto versato €
-                  </label>
-                  <div className="relative mt-1.5">
-                    <Euro
-                      className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-slate-500"
-                      aria-hidden="true"
-                    />
-                    <EuroPriceInput
-                      id="rep-deposit-amount"
-                      value={draft.depositAmount}
-                      onValueChange={(amount) => {
-                        updateDraft((p) => ({
-                          ...p,
-                          depositAmount: amount > 0 ? amount : undefined,
-                        }));
-                      }}
-                      placeholder="0,00"
-                      className="h-[38px] w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 py-2 pl-8 pr-2 font-mono text-sm tabular-nums text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-[var(--app-accent)] focus:outline-none focus:ring-2 focus:ring-[var(--app-accent)]/15"
-                    />
-                  </div>
-                </div>
-
-                {/* 6. Flag Garanzia */}
-                <div className="min-w-0 sm:col-span-2 lg:col-span-1">
-                  <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    <ShieldCheck
-                      className="h-3.5 w-3.5 shrink-0 text-slate-400 dark:text-slate-500"
-                      aria-hidden="true"
-                    />
-                    <span>Garanzia</span>
-                  </span>
-                  <div
-                    className="mt-1.5 flex flex-wrap items-center gap-1.5"
-                    role="group"
-                    aria-label="Flag garanzia"
-                  >
-                    <label
-                      htmlFor="rep-warranty-90-days"
-                      className={`inline-flex h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors select-none whitespace-nowrap ${
-                        draft.warranty90Days
-                          ? 'border-amber-400 dark:border-amber-600 bg-amber-50 dark:bg-amber-950/50 font-semibold text-amber-800 dark:text-amber-200'
-                          : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-medium text-slate-700 dark:text-slate-200 hover:border-slate-400 dark:hover:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-700/70'
-                      }`}
-                    >
-                      <input
-                        id="rep-warranty-90-days"
-                        data-testid="flag-warranty-90-days"
-                        type="checkbox"
-                        checked={Boolean(draft.warranty90Days)}
-                        onChange={(e) =>
-                          updateDraft((p) => ({ ...p, warranty90Days: e.target.checked }))
-                        }
-                        className="h-3.5 w-3.5 cursor-pointer rounded border-slate-300 dark:border-slate-600 accent-amber-600 dark:accent-amber-500"
-                      />
-                      <span>Garanzia 90gg</span>
-                    </label>
-
-                    <label
-                      htmlFor="rep-warranty-purchase"
-                      className={`inline-flex h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors select-none whitespace-nowrap ${
-                        draft.warrantyPurchase
-                          ? 'border-amber-400 dark:border-amber-600 bg-amber-50 dark:bg-amber-950/50 font-semibold text-amber-800 dark:text-amber-200'
-                          : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-medium text-slate-700 dark:text-slate-200 hover:border-slate-400 dark:hover:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-700/70'
-                      }`}
-                    >
-                      <input
-                        id="rep-warranty-purchase"
-                        data-testid="flag-warranty-purchase"
-                        type="checkbox"
-                        checked={Boolean(draft.warrantyPurchase)}
-                        onChange={(e) =>
-                          updateDraft((p) => ({ ...p, warrantyPurchase: e.target.checked }))
-                        }
-                        className="h-3.5 w-3.5 cursor-pointer rounded border-slate-300 dark:border-slate-600 accent-amber-600 dark:accent-amber-500"
-                      />
-                      <span>Garanzia acquisto</span>
-                    </label>
-
-                    <label
-                      htmlFor="rep-warranty-ext"
-                      className={`inline-flex h-[38px] cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors select-none whitespace-nowrap ${
-                        draft.warrantyExternalManagement
-                          ? 'border-amber-400 dark:border-amber-600 bg-amber-50 dark:bg-amber-950/50 font-semibold text-amber-800 dark:text-amber-200'
-                          : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-medium text-slate-700 dark:text-slate-200 hover:border-slate-400 dark:hover:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-700/70'
-                      }`}
-                    >
-                      <input
-                        id="rep-warranty-ext"
-                        data-testid="flag-warranty-ext"
-                        type="checkbox"
-                        checked={Boolean(draft.warrantyExternalManagement)}
-                        onChange={(e) =>
-                          updateDraft((p) => ({
-                            ...p,
-                            warrantyExternalManagement: e.target.checked,
-                          }))
-                        }
-                        className="h-3.5 w-3.5 cursor-pointer rounded border-slate-300 dark:border-slate-600 accent-amber-600 dark:accent-amber-500"
-                      />
-                      <span>Gestione garanzia ext</span>
-                    </label>
-                  </div>
-                </div>
-
-                {typeof draft.quoteAmount === 'number' &&
-                  draft.quoteAmount > 0 &&
-                  typeof draft.depositAmount === 'number' &&
-                  draft.depositAmount > 0 && (
-                    <div className="col-span-full flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-800/40 px-3.5 py-2 text-xs">
-                      <span className="font-medium text-slate-600 dark:text-slate-300">
-                        Residuo da saldare
-                      </span>
-                      <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                        {formatEuro(Math.max(0, draft.quoteAmount - draft.depositAmount))}
-                      </span>
-                    </div>
-                  )}
               </div>
             </div>
           )}
         </section>
         )}
 
-        {/* Riquadro 5: Riparazione eseguita e ricambi utilizzati */}
-        {activeTab === 5 && (
+        {/* Riquadro 4: Riparazione eseguita e ricambi utilizzati */}
+        {activeTab === 4 && (
         <section
           ref={box5SectionRef}
-          id="repair-panel-5"
+          id="repair-panel-4"
           role="tabpanel"
-          aria-labelledby="repair-tab-5"
-          data-box-section="5"
+          aria-labelledby="repair-tab-4"
+          data-box-section="4"
           data-box-5-section="true"
           className="flex flex-col"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3.5">
             <div className="flex items-baseline gap-2.5 min-w-0">
               <span className="font-mono text-sm font-bold tabular-nums text-[var(--app-accent)]">
-                05
+                04
               </span>
               <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
                 /
               </span>
               <h3
-                id="box-5-heading"
+                id="box-4-heading"
                 className="text-base font-semibold tracking-tight text-slate-900 dark:text-slate-100"
               >
                 Riparazione eseguita e ricambi utilizzati
@@ -4162,6 +4593,7 @@ export function RepairDetailView({
                         aria-controls="rep-spare-suggestions-listbox"
                         value={spareInput}
                         onFocus={() => {
+                          spareInputFocusRef.current = spareInput;
                           if (
                             spareInput.trim().length > 0 ||
                             visibleSuggestedRepairParts.length === 0
@@ -4173,6 +4605,13 @@ export function RepairDetailView({
                         onBlur={() => {
                           setSpareDropdownOpen(false);
                           setSpareActiveIndex(-1);
+                          const currentVal = spareInput.trim();
+                          if (currentVal && currentVal !== spareInputFocusRef.current.trim()) {
+                            promptAddPresetIfMissing({
+                              key: 'repairPartPresets',
+                              value: currentVal,
+                            });
+                          }
                         }}
                         onChange={(e) => {
                           const nextValue = e.target.value;
@@ -4562,6 +5001,7 @@ export function RepairDetailView({
                         Totale da pagare
                       </span>
                       <span
+                        id="rep-total-to-pay"
                         data-testid="repair-total-to-pay"
                         className="font-mono text-xl font-bold tabular-nums text-[var(--app-accent)]"
                       >
@@ -4576,26 +5016,26 @@ export function RepairDetailView({
         </section>
         )}
 
-        {/* Riquadro 6: Firma Cliente */}
-        {activeTab === 6 && (
+        {/* Riquadro 5: Firma Cliente */}
+        {activeTab === 5 && (
         <section
-          id="repair-panel-6"
+          id="repair-panel-5"
           role="tabpanel"
-          aria-labelledby="repair-tab-6"
-          data-box-section="6"
+          aria-labelledby="repair-tab-5"
+          data-box-section="5"
           data-box-6-section="true"
           className="flex flex-col"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3.5">
             <div className="flex items-baseline gap-2.5">
               <span className="font-mono text-sm font-bold tabular-nums text-[var(--app-accent)]">
-                06
+                05
               </span>
               <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
                 /
               </span>
               <h3
-                id="box-6-heading"
+                id="box-5-heading"
                 className="text-base font-semibold tracking-tight text-slate-900 dark:text-slate-100"
               >
                 Firma Cliente
@@ -4668,25 +5108,25 @@ export function RepairDetailView({
         </section>
         )}
 
-        {/* Riquadro 7: Allegati */}
-        {activeTab === 7 && (
+        {/* Riquadro 6: Allegati */}
+        {activeTab === 6 && (
         <section
-          id="repair-panel-7"
+          id="repair-panel-6"
           role="tabpanel"
-          aria-labelledby="repair-tab-7"
-          data-box-section="7"
+          aria-labelledby="repair-tab-6"
+          data-box-section="6"
           className="flex flex-col"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3.5">
             <div className="flex items-baseline gap-2.5 min-w-0">
               <span className="font-mono text-sm font-bold tabular-nums text-[var(--app-accent)]">
-                07
+                06
               </span>
               <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
                 /
               </span>
               <h3
-                id="box-7-heading"
+                id="box-6-heading"
                 className="text-base font-semibold tracking-tight text-slate-900 dark:text-slate-100"
               >
                 Allegati
@@ -4737,6 +5177,39 @@ export function RepairDetailView({
         </section>
         )}
 
+        {/* Riquadro 7: Sintesi scheda (sola consultazione, aggiornata in tempo reale) */}
+        {activeTab === 7 && (
+          isReserving || !draft ? (
+            <section
+              id="repair-panel-7"
+              role="tabpanel"
+              aria-labelledby="repair-tab-7"
+              data-box-section="7"
+              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-xs space-y-3"
+            >
+              <div className="h-6 w-48 animate-pulse rounded bg-slate-200 dark:bg-slate-800" />
+              <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+                <div className="h-36 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800/70" />
+                <div className="h-36 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800/70" />
+                <div className="h-36 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800/70" />
+                <div className="h-36 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800/70" />
+              </div>
+            </section>
+          ) : (
+            <RepairSummaryBox
+              draft={draft}
+              settings={settings}
+              repairBilling={repairBilling}
+              linkedSpares={spares.filter(
+                (s) =>
+                  (s.linkedTicketNumber || '').trim().toLowerCase() ===
+                  draft.ticketNumber.trim().toLowerCase()
+              )}
+              onJumpToBox={(box) => setActiveTab(box)}
+            />
+          )
+        )}
+
         {/* Cronologia operazioni (solo cambi stato e messaggi WhatsApp) */}
         {activeTab === 'history' && draft && !isReserving && (
           <div id="repair-panel-history" role="tabpanel" aria-labelledby="repair-tab-history">
@@ -4744,31 +5217,91 @@ export function RepairDetailView({
           </div>
         )}
 
-        {/* Footer di navigazione rapida tra i fogli 01 -> 07 */}
-        {typeof activeTab === 'number' && (
-          <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 dark:border-slate-800 pt-4">
+              </div>
+
+          {/* Barra di navigazione tra riquadri */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 shadow-xs">
             <div>
-              {prevTab && (
+              {typeof activeTab === 'number' && prevTab ? (
                 <button
                   type="button"
                   data-testid="sheet-prev-btn"
                   onClick={() => setActiveTab(prevTab.id)}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors hover:bg-slate-50 dark:hover:bg-slate-700"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-300 dark:border-amber-700/80 bg-amber-50/80 dark:bg-amber-950/40 px-3 text-xs font-semibold text-amber-800 dark:text-amber-200 transition-colors hover:bg-amber-100/80 dark:hover:bg-amber-950/70"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>
-                    {prevTab.code} {prevTab.label}
+                    Indietro: {prevTab.code} {prevTab.label}
+                  </span>
+                </button>
+              ) : activeTab === 'history' ? (
+                <button
+                  type="button"
+                  data-testid="sheet-prev-btn"
+                  onClick={() => setActiveTab(7)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-300 dark:border-amber-700/80 bg-amber-50/80 dark:bg-amber-950/40 px-3 text-xs font-semibold text-amber-800 dark:text-amber-200 transition-colors hover:bg-amber-100/80 dark:hover:bg-amber-950/70"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Indietro: 07 Scheda sintetica</span>
+                </button>
+              ) : null}
+            </div>
+
+            <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+              {typeof activeTab === 'number'
+                ? `Riquadro ${activeTab} di 7`
+                : 'Cronologia operazioni'}
+            </span>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {activeTab === 3 && (
+                <button
+                  type="button"
+                  data-testid="popup-print-acceptance-btn"
+                  disabled={actionsDisabled || directPrintingMode !== null}
+                  onClick={() => {
+                    if (draft) {
+                      void handleTriggerConfiguredPrint('accettazione');
+                    }
+                  }}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 transition-colors hover:bg-slate-100 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Printer className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>
+                    {directPrintingMode === 'accettazione'
+                      ? 'Stampa in corso...'
+                      : 'Stampa ricevuta di accettazione'}
                   </span>
                 </button>
               )}
-            </div>
-
-            <span className="font-mono text-xs tabular-nums text-slate-400 dark:text-slate-500">
-              Riquadro {activeTab} di 7
-            </span>
-
-            <div>
-              {nextTab && (
+              {activeTab === 4 && (
+                <button
+                  type="button"
+                  data-testid="popup-print-delivery-btn"
+                  disabled={!canPrintDeliveryReceipt || directPrintingMode !== null}
+                  title={
+                    !isRepairSectionEnabled
+                      ? 'Abilita il riquadro 4 con il tasto Ripara per sbloccare la stampa'
+                      : repairBilling.totalQuantity < 1
+                        ? 'Inserisci almeno 1 quantità nella lista ricambi per stampare la ricevuta di consegna'
+                        : 'Stampa ricevuta di consegna'
+                  }
+                  onClick={() => {
+                    if (canPrintDeliveryReceipt && draft) {
+                      void handleTriggerConfiguredPrint('consegna');
+                    }
+                  }}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 transition-colors hover:bg-slate-100 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+                >
+                  <FileCheck className="h-3.5 w-3.5 shrink-0 text-[var(--app-accent)]" aria-hidden="true" />
+                  <span>
+                    {directPrintingMode === 'consegna'
+                      ? 'Stampa in corso...'
+                      : 'Stampa ricevuta di consegna'}
+                  </span>
+                </button>
+              )}
+              {typeof activeTab === 'number' && nextTab && (
                 <button
                   type="button"
                   data-testid="sheet-next-btn"
@@ -4776,7 +5309,7 @@ export function RepairDetailView({
                     pendingNextTabFocusRef.current = nextTab.id;
                     setActiveTab(nextTab.id);
                   }}
-                  className="sheet-next-blink inline-flex h-9 items-center gap-1.5 rounded-lg bg-[var(--app-accent)] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[var(--app-accent-hover)]"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-700"
                 >
                   <span>
                     Avanti: {nextTab.code} {nextTab.label}
@@ -4786,9 +5319,207 @@ export function RepairDetailView({
               )}
             </div>
           </div>
-        )}
         </div>
       </div>
+
+      {/* Riepilogo riparazioni eseguite dal cliente o dal device */}
+      {(() => {
+        const customerRelatedRepairs = findRelatedCustomerRepairs(draft, allRepairs);
+        const deviceRelatedRepairs = findRelatedDeviceRepairsByImei(draft, allRepairs);
+        const statusById = new Map(settings.statuses.map((st) => [st.id, st]));
+        const currentCustomerDisplay = draft
+          ? `${draft.customerLastName} ${draft.customerFirstName}`.trim()
+          : '';
+        const currentImeiDisplay = (draft?.imeiOrSerial || '').trim();
+
+        const handleOpenRelatedRepair = (targetId: string) => {
+          if (!onOpenRepair) return;
+          if (debounceRef.current) {
+            clearTimeout(debounceRef.current);
+            debounceRef.current = null;
+          }
+          if (isDirtyRef.current && draft) {
+            void performSave(false);
+          }
+          onOpenRepair(targetId);
+        };
+
+        const renderRelatedRepairCard = (
+          item: RepairTicket,
+          testIdPrefix: string,
+          showCustomerOwner: boolean
+        ) => {
+          const st = statusById.get(item.statusId);
+          const ownerName =
+            `${item.customerLastName} ${item.customerFirstName}`.trim() || 'Cliente non indicato';
+          const deviceTitle =
+            [item.brand, item.model].filter(Boolean).join(' ') || 'Dispositivo non indicato';
+          const dateLabel = formatAcceptanceDateTime(item.createdAt);
+
+          return (
+            <button
+              key={item.id}
+              type="button"
+              data-testid={`${testIdPrefix}-${item.id}`}
+              onClick={() => handleOpenRelatedRepair(item.id)}
+              className="group flex w-full flex-col gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-800/50 p-3 text-left transition-all hover:border-[var(--app-accent)] hover:bg-[var(--app-accent-soft)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-mono text-xs font-bold tabular-nums text-[var(--app-accent)]">
+                    {item.ticketNumber}
+                  </span>
+                  {dateLabel && (
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {dateLabel}
+                    </span>
+                  )}
+                </div>
+                {st && (
+                  <span
+                    className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"
+                    style={{
+                      borderColor: `${st.color}40`,
+                      backgroundColor: `${st.color}18`,
+                      color: st.color,
+                    }}
+                  >
+                    <StatusIcon iconName={st.icon} className="h-3 w-3 shrink-0" />
+                    <span>{st.label}</span>
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 group-hover:text-[var(--app-accent)] transition-colors">
+                  {deviceTitle}
+                </span>
+                {showCustomerOwner && (
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Cliente: <span className="font-semibold">{ownerName}</span>
+                  </span>
+                )}
+              </div>
+
+              {item.reportedIssue?.trim() && (
+                <p className="line-clamp-2 text-xs text-slate-600 dark:text-slate-400">
+                  {item.reportedIssue.trim()}
+                </p>
+              )}
+
+              {!showCustomerOwner && item.imeiOrSerial?.trim() && (
+                <p className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                  IMEI/Seriale: {item.imeiOrSerial.trim()}
+                </p>
+              )}
+            </button>
+          );
+        };
+
+        return (
+          <section
+            data-testid="repair-related-summary"
+            aria-labelledby="repair-related-summary-title"
+            className="mx-auto mt-5 w-full max-w-5xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-xs no-print"
+          >
+            <div className="text-center">
+              <h2
+                id="repair-related-summary-title"
+                className="text-sm sm:text-base font-bold tracking-tight text-slate-900 dark:text-slate-100"
+              >
+                Riepilogo riparazioni eseguite dal cliente o dal device
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                Clicca su una riparazione per aprirla subito
+              </p>
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+              {/* Colonna 1: Riparazioni del cliente */}
+              <div
+                data-testid="related-customer-repairs-col"
+                className="flex flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/30 p-3.5"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 dark:border-slate-800 pb-2.5">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400">
+                      <Users className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <h3 className="truncate text-xs font-bold uppercase tracking-wide text-slate-800 dark:text-slate-200">
+                        Riparazioni del cliente
+                      </h3>
+                      {currentCustomerDisplay && (
+                        <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                          {currentCustomerDisplay}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <span className="shrink-0 rounded-md bg-blue-100/80 dark:bg-blue-950/70 px-2 py-0.5 font-mono text-xs font-bold tabular-nums text-blue-800 dark:text-blue-300">
+                    {customerRelatedRepairs.length}
+                  </span>
+                </div>
+
+                <div className="mt-3 flex-1 space-y-2 max-h-72 overflow-y-auto pr-0.5">
+                  {customerRelatedRepairs.length === 0 ? (
+                    <p className="py-5 text-center text-xs text-slate-500 dark:text-slate-400">
+                      {currentCustomerDisplay || draft?.customerPhone?.trim()
+                        ? 'Nessuna altra riparazione trovata per questo cliente.'
+                        : 'Inserisci i dati del cliente nel riquadro 01 per visualizzare lo storico.'}
+                    </p>
+                  ) : (
+                    customerRelatedRepairs.map((item) =>
+                      renderRelatedRepairCard(item, 'related-customer-repair', false)
+                    )
+                  )}
+                </div>
+              </div>
+
+              {/* Colonna 2: Riparazioni per IMEI / Seriale */}
+              <div
+                data-testid="related-device-repairs-col"
+                className="flex flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/30 p-3.5"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-slate-200/80 dark:border-slate-800 pb-2.5">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-violet-50 dark:bg-violet-950/60 text-violet-600 dark:text-violet-400">
+                      <Smartphone className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <h3 className="truncate text-xs font-bold uppercase tracking-wide text-slate-800 dark:text-slate-200">
+                        Riparazioni per IMEI / Seriale
+                      </h3>
+                      {currentImeiDisplay && (
+                        <p className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          {currentImeiDisplay}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <span className="shrink-0 rounded-md bg-violet-100/80 dark:bg-violet-950/70 px-2 py-0.5 font-mono text-xs font-bold tabular-nums text-violet-800 dark:text-violet-300">
+                    {deviceRelatedRepairs.length}
+                  </span>
+                </div>
+
+                <div className="mt-3 flex-1 space-y-2 max-h-72 overflow-y-auto pr-0.5">
+                  {deviceRelatedRepairs.length === 0 ? (
+                    <p className="py-5 text-center text-xs text-slate-500 dark:text-slate-400">
+                      {currentImeiDisplay
+                        ? 'Nessuna altra riparazione trovata per questo codice IMEI/Seriale.'
+                        : 'Inserisci il codice IMEI/Seriale nel riquadro 02 per risalire alle riparazioni del device.'}
+                    </p>
+                  ) : (
+                    deviceRelatedRepairs.map((item) =>
+                      renderRelatedRepairCard(item, 'related-device-repair', true)
+                    )
+                  )}
+                </div>
+              </div>
+            </div>
+          </section>
+        );
+      })()}
 
       {/* Duplicate Cognome + Nome Warning Popup Modal */}
       {duplicatePrompt && (
@@ -4973,7 +5704,7 @@ export function RepairDetailView({
       <ManagePresetsModal
         open={showManageRepairParts}
         title="Gestisci elenco ricambi"
-        description="Scegli quali ricambi mostrare nei suggerimenti rapidi del riquadro 5. Le voci nascoste restano comunque suggerite digitando nel campo Ricambi."
+        description="Scegli quali ricambi mostrare nei suggerimenti rapidi del riquadro 4. Le voci nascoste restano comunque suggerite digitando nel campo Ricambi."
         itemLabelSingular="ricambio"
         listHeading="Elenco ricambi salvati"
         inputPlaceholder="Nuovo ricambio (es. DISPLAY ORIGINALE)"
@@ -5025,6 +5756,8 @@ export function RepairDetailView({
           open={showPatternQrModal}
           repairId={draft.id}
           ticketNumber={draft.ticketNumber}
+          customerPhone={draft.customerPhone}
+          customerName={`${draft.customerFirstName} ${draft.customerLastName}`.trim()}
           onPatternAcquired={handleQrPatternAcquired}
           onClose={() => setShowPatternQrModal(false)}
         />
@@ -5035,12 +5768,21 @@ export function RepairDetailView({
         <PrintReceiptOverlay
           open={printMode !== null}
           mode={printMode ?? 'accettazione'}
+          paperFormat={printPaperFormat}
+          profileKey={printMode === 'consegna' ? 'repairDelivery' : 'repairAcceptance'}
+          directPrintFallbackNotice={printFallbackNotice || undefined}
           repair={draft}
           settings={settings}
           statuses={settings.statuses}
           operators={operators}
           currentOperator={currentOperator}
-          onClose={() => setPrintMode(null)}
+          deliveryHandoverFlow={pendingDeliveryHandoverStatus !== null}
+          onDeliveryPrintCompleted={handleDeliveryPrintCompleted}
+          onClose={() => {
+            setPrintMode(null);
+            setPendingDeliveryHandoverStatus(null);
+            setPrintFallbackNotice('');
+          }}
         />
       )}
 
@@ -5080,6 +5822,30 @@ export function RepairDetailView({
           }}
         />
       )}
+
+      {/* Real-time Aesthetic Condition Proof WhatsApp Modal */}
+      {draft && (
+        <AestheticProofWhatsAppModal
+          open={showAestheticProofModal}
+          repair={draft}
+          settings={settings}
+          onClose={() => setShowAestheticProofModal(false)}
+          onLogCommunication={({ phone, message, photoCount, channel }) => {
+            const excerpt = message.length > 140 ? `${message.slice(0, 140)}…` : message;
+            const actionLabel =
+              channel === 'whatsapp'
+                ? 'Prova stato dispositivo inviata su WhatsApp'
+                : channel === 'condivisione'
+                  ? 'Prova stato dispositivo condivisa con foto'
+                  : 'Testo prova stato dispositivo copiato';
+            appendOperationLogEntry(
+              'whatsapp',
+              actionLabel,
+              `Destinatario: ${phone} · Foto allegate: ${photoCount} · ${excerpt}`
+            );
+          }}
+        />
+      )}
       {/* KO riparazione · Popup costo di diagnosi */}
       <KoDiagnosticModal
         open={Boolean(pendingKoStatus && draft)}
@@ -5109,6 +5875,15 @@ export function RepairDetailView({
         saving={courtesyModalSaving}
         onCancel={() => setPendingCourtesyStatus(null)}
         onConfirm={handleConfirmCourtesyReturn}
+      />
+
+      {/* Gestione garanzia esterna · Popup scelta importo 19 € / 29 € */}
+      <ExternalWarrantyFeeModal
+        open={showExternalWarrantyFeeModal && Boolean(draft)}
+        repair={draft}
+        onSelectFee={handleSelectExternalWarrantyFee}
+        onEnableWithoutFee={handleEnableExternalWarrantyWithoutFee}
+        onCancel={() => setShowExternalWarrantyFeeModal(false)}
       />
     </div>
   );

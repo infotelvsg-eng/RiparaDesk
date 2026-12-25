@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   Check,
   CheckCircle2,
@@ -19,7 +20,9 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  UserCheck,
   UserPlus,
+  UserX,
   Wrench,
   X,
 } from 'lucide-react';
@@ -29,16 +32,21 @@ import {
   DEFAULT_CUSTOMER_FIELDS,
   exportCustomersToCsv,
   findCustomerDuplicateGroups,
+  findDuplicateCustomerName,
+  findLiveCustomerMatches,
   getItalianDateInputValue,
   getNextDuplicateSuffixName,
   isBuiltInCustomerFieldId,
   isValidEmailFormat,
   normalizeCustomerFields,
+  normalizeEmailAddress,
   parseCustomersCsv,
   resolveImportedCustomerFirstName,
   sanitizeCustomerCustomFields,
+  sortAndFilterCustomersDirectory,
   type BuiltInCustomerFieldId,
   type CustomerDuplicateGroup,
+  type DuplicateCustomerMatch,
 } from '../../shared/logic';
 import type {
   Customer,
@@ -62,6 +70,10 @@ interface CustomersViewProps {
     confirmStep2: boolean;
   }) => Promise<number>;
   onStartRepairForCustomer: (customer: Customer) => void;
+  externalSearchQuery?: string;
+  externalSearchNonce?: number;
+  onGoBack?: () => void;
+  backTargetLabel?: string;
 }
 
 const FIELD_TYPE_LABELS: Record<CustomerFieldInputType, string> = {
@@ -112,6 +124,38 @@ function setCustomerFieldValue(
   };
 }
 
+interface DuplicatePromptState {
+  match: DuplicateCustomerMatch;
+  lastName: string;
+  pendingExplicitSave: boolean;
+}
+
+function buildNamePairKey(lastName: string, firstName: string): string {
+  return `${lastName.trim().replace(/\s+/g, ' ').toLowerCase()}|${firstName
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase()}`;
+}
+
+function renderHighlightedMatch(text: string, query: string) {
+  const cleanQuery = query.trim();
+  if (!cleanQuery || !text) return text;
+  const idx = text.toLocaleLowerCase('it-IT').indexOf(cleanQuery.toLocaleLowerCase('it-IT'));
+  if (idx < 0) return text;
+  const before = text.slice(0, idx);
+  const matched = text.slice(idx, idx + cleanQuery.length);
+  const after = text.slice(idx + cleanQuery.length);
+  return (
+    <>
+      {before}
+      <mark className="rounded-sm bg-amber-200/90 dark:bg-amber-600/50 px-0.5 text-slate-950 dark:text-amber-50 font-bold">
+        {matched}
+      </mark>
+      {after}
+    </>
+  );
+}
+
 export function CustomersView({
   customers,
   repairs,
@@ -121,8 +165,18 @@ export function CustomersView({
   onDeleteCustomer,
   onClearAllCustomers,
   onStartRepairForCustomer,
+  externalSearchQuery,
+  externalSearchNonce = 0,
+  onGoBack,
+  backTargetLabel = '',
 }: CustomersViewProps) {
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(externalSearchNonce > 0 ? externalSearchQuery ?? '' : '');
+
+  useEffect(() => {
+    if (externalSearchNonce > 0) {
+      setQuery(externalSearchQuery ?? '');
+    }
+  }, [externalSearchQuery, externalSearchNonce]);
   const [editing, setEditing] = useState<Partial<Customer> | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState('');
@@ -294,6 +348,15 @@ export function CustomersView({
     await commitCustomerFields(next);
   };
 
+  const handleSetAllCustomerFieldsVisible = async (visible: boolean) => {
+    if (customerFields.length === 0) return;
+    const next = customerFields.map((f) => ({
+      ...f,
+      visible: f.id === 'firstName' ? true : visible,
+    }));
+    await commitCustomerFields(next);
+  };
+
   const handleMoveCustomerField = async (fieldId: string, dir: -1 | 1) => {
     const idx = customerFields.findIndex((f) => f.id === fieldId);
     if (idx === -1) return;
@@ -364,16 +427,59 @@ export function CustomersView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [showFieldsModal, fieldsSaving]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return customers;
-    return customers.filter((c) => {
-      const customVals = c.customFields ? Object.values(c.customFields).join(' ') : '';
-      return `${c.firstName} ${c.lastName} ${c.phone} ${c.phone2 || ''} ${c.email} ${c.notes || ''} ${customVals}`
-        .toLowerCase()
-        .includes(q);
-    });
-  }, [customers, query]);
+  // Live customer name suggestions & duplicate warning modal state (matching Riquadro 01)
+  const [activeNameSuggestField, setActiveNameSuggestField] = useState<
+    'lastName' | 'firstName' | null
+  >(null);
+  const [nameSuggestActiveIndex, setNameSuggestActiveIndex] = useState(-1);
+  const [duplicatePrompt, setDuplicatePrompt] = useState<DuplicatePromptState | null>(null);
+  const dismissedDuplicateKeyRef = useRef<string>('');
+  const editingRef = useRef<Partial<Customer> | null>(editing);
+  editingRef.current = editing;
+
+  useEffect(() => {
+    if (!duplicatePrompt) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        const curr = editingRef.current;
+        if (curr) {
+          dismissedDuplicateKeyRef.current = buildNamePairKey(
+            curr.lastName || '',
+            curr.firstName || ''
+          );
+        }
+        setDuplicatePrompt(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [duplicatePrompt]);
+
+  const linkedEditingCustomer = useMemo(() => {
+    if (!editing?.id) return null;
+    return customers.find((c) => c.id === editing.id) || null;
+  }, [customers, editing?.id]);
+
+  const liveCustomerMatches = useMemo(() => {
+    if (!editing) return [];
+    return findLiveCustomerMatches(
+      customers,
+      editing.lastName || '',
+      editing.firstName || '',
+      linkedEditingCustomer
+    );
+  }, [customers, editing, linkedEditingCustomer]);
+
+  const liveCustomerMatchIds = useMemo(
+    () => new Set(liveCustomerMatches.map((c) => c.id)),
+    [liveCustomerMatches]
+  );
+
+  const filtered = useMemo(
+    () => sortAndFilterCustomersDirectory(customers, query),
+    [customers, query]
+  );
 
   const repairsCountByCustomer = useMemo(() => {
     const map: Record<string, number> = {};
@@ -382,6 +488,180 @@ export function CustomersView({
     }
     return map;
   }, [repairs]);
+
+  const checkDuplicateCustomerName = (
+    draft: Partial<Customer>,
+    fromExplicitSave: boolean
+  ): boolean => {
+    const lastName = draft.lastName || '';
+    const firstName = draft.firstName || '';
+    const match = findDuplicateCustomerName(
+      customers,
+      lastName,
+      firstName,
+      draft.id || undefined
+    );
+    if (!match) return false;
+
+    const key = buildNamePairKey(lastName, firstName);
+    if (!fromExplicitSave && dismissedDuplicateKeyRef.current === key) {
+      return false;
+    }
+
+    setDuplicatePrompt({
+      match,
+      lastName: lastName.trim().replace(/\s+/g, ' '),
+      pendingExplicitSave: fromExplicitSave,
+    });
+    return true;
+  };
+
+  const handleRecallExistingCustomer = (customer: Customer) => {
+    dismissedDuplicateKeyRef.current = '';
+    setDuplicatePrompt(null);
+    setActiveNameSuggestField(null);
+    setNameSuggestActiveIndex(-1);
+    setFieldErrors({});
+    setFormError('');
+    setEditing({
+      ...customer,
+      email: normalizeEmailAddress(customer.email || ''),
+      customFields: { ...(customer.customFields || {}) },
+    });
+  };
+
+  const handleResetToNewCustomer = () => {
+    dismissedDuplicateKeyRef.current = '';
+    setDuplicatePrompt(null);
+    setActiveNameSuggestField(null);
+    setNameSuggestActiveIndex(-1);
+    setFieldErrors({});
+    setFormError('');
+    setEditing({
+      firstName: '',
+      lastName: '',
+      phone: '',
+      phone2: '',
+      email: '',
+      notes: '',
+      customFields: {},
+    });
+  };
+
+  const handleNameFieldChange = (fieldId: 'lastName' | 'firstName', value: string) => {
+    dismissedDuplicateKeyRef.current = '';
+    setActiveNameSuggestField(fieldId);
+    setNameSuggestActiveIndex(-1);
+    setEditing((p) => (p ? setCustomerFieldValue(p, fieldId, value) : p));
+    if (fieldErrors[fieldId] && value.trim()) {
+      setFieldErrors((prev) => ({ ...prev, [fieldId]: '' }));
+    }
+  };
+
+  const handleNameFieldBlur = (field: CustomerFieldConfig) => {
+    const fieldId = field.id as 'lastName' | 'firstName';
+    setActiveNameSuggestField((curr) => (curr === fieldId ? null : curr));
+    setNameSuggestActiveIndex(-1);
+    const current = editingRef.current;
+    if (!current) return;
+    const rawVal = getCustomerFieldValue(current, fieldId).trim();
+    if (field.required && !rawVal) {
+      setFieldErrors((prev) => ({
+        ...prev,
+        [fieldId]: `Il campo «${field.label}» è obbligatorio.`,
+      }));
+    }
+    checkDuplicateCustomerName(current, false);
+  };
+
+  const handleNameFieldKeyDown = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+    fieldId: 'lastName' | 'firstName'
+  ) => {
+    const isDropdownVisible =
+      activeNameSuggestField === fieldId && liveCustomerMatches.length > 0;
+    if (!isDropdownVisible) return;
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setNameSuggestActiveIndex((prev) =>
+        prev < liveCustomerMatches.length - 1 ? prev + 1 : 0
+      );
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setNameSuggestActiveIndex((prev) =>
+        prev > 0 ? prev - 1 : liveCustomerMatches.length - 1
+      );
+      return;
+    }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      setActiveNameSuggestField(null);
+      setNameSuggestActiveIndex(-1);
+      return;
+    }
+    if (e.key === 'Enter' && nameSuggestActiveIndex >= 0) {
+      const chosen = liveCustomerMatches[nameSuggestActiveIndex];
+      if (chosen) {
+        e.preventDefault();
+        handleRecallExistingCustomer(chosen);
+      }
+    }
+  };
+
+  const saveCustomerDraft = async (draftToSave: Partial<Customer>) => {
+    setFieldErrors({});
+    setFormError('');
+    setSaving(true);
+    try {
+      const cleanedCustomFields = sanitizeCustomerCustomFields(draftToSave.customFields);
+      await onSaveCustomer({
+        ...draftToSave,
+        email: normalizeEmailAddress(draftToSave.email || ''),
+        customFields: cleanedCustomFields,
+      });
+      dismissedDuplicateKeyRef.current = '';
+      setActiveNameSuggestField(null);
+      setNameSuggestActiveIndex(-1);
+      setDuplicatePrompt(null);
+      setEditing(null);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Impossibile salvare il cliente');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleConfirmDuplicateSuffix = () => {
+    if (!duplicatePrompt || !editing) return;
+    const { match, pendingExplicitSave } = duplicatePrompt;
+    dismissedDuplicateKeyRef.current = '';
+    setDuplicatePrompt(null);
+
+    const nextDraft: Partial<Customer> = {
+      ...editing,
+      firstName: match.suggestedFirstName,
+    };
+    setEditing(nextDraft);
+    editingRef.current = nextDraft;
+
+    if (pendingExplicitSave) {
+      void saveCustomerDraft(nextDraft);
+    }
+  };
+
+  const handleCancelDuplicatePrompt = () => {
+    const curr = editingRef.current;
+    if (curr) {
+      dismissedDuplicateKeyRef.current = buildNamePairKey(
+        curr.lastName || '',
+        curr.firstName || ''
+      );
+    }
+    setDuplicatePrompt(null);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -408,22 +688,11 @@ export function CustomersView({
       return;
     }
 
-    setFieldErrors({});
-    setFormError('');
-    setSaving(true);
-    try {
-      const cleanedCustomFields = sanitizeCustomerCustomFields(editing.customFields);
-      await onSaveCustomer({
-        ...editing,
-        email: (editing.email || '').trim().toLocaleLowerCase('it-IT'),
-        customFields: cleanedCustomFields,
-      });
-      setEditing(null);
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Impossibile salvare il cliente');
-    } finally {
-      setSaving(false);
+    if (checkDuplicateCustomerName(editing, true)) {
+      return;
     }
+
+    await saveCustomerDraft(editing);
   };
 
   const handleSaveInlineDuplicate = async (e: React.FormEvent) => {
@@ -695,6 +964,18 @@ export function CustomersView({
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+        {onGoBack && (
+          <button
+            type="button"
+            data-testid="customers-back-btn"
+            onClick={onGoBack}
+            title={backTargetLabel ? `Torna a ${backTargetLabel}` : 'Torna allo step precedente'}
+            className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 dark:border-amber-700/80 bg-amber-50/80 dark:bg-amber-950/40 px-3 text-sm font-semibold text-amber-800 dark:text-amber-200 transition-colors hover:bg-amber-100/80 dark:hover:bg-amber-950/70 whitespace-nowrap"
+          >
+            <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Indietro</span>
+          </button>
+        )}
         <div className="relative flex-1 min-w-[220px]">
           <Search
             className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
@@ -808,19 +1089,7 @@ export function CustomersView({
           <button
             type="button"
             data-testid="new-customer-btn"
-            onClick={() => {
-              setFieldErrors({});
-              setFormError('');
-              setEditing({
-                firstName: '',
-                lastName: '',
-                phone: '',
-                phone2: '',
-                email: '',
-                notes: '',
-                customFields: {},
-              });
-            }}
+            onClick={handleResetToNewCustomer}
             className="inline-flex h-10 items-center gap-2 rounded-lg bg-[var(--app-accent)] px-4 text-sm font-semibold text-white hover:bg-[var(--app-accent-hover)] whitespace-nowrap"
           >
             <UserPlus className="h-4 w-4" aria-hidden="true" />
@@ -1201,7 +1470,7 @@ export function CustomersView({
         </div>
       )}
 
-      {/* Dynamic Insert / Edit Customer Form driven by configured visibleCustomerFields */}
+      {/* Dynamic Insert / Edit Customer Form driven by configured visibleCustomerFields (with Riquadro 01 suggestions & duplicate detection) */}
       {editing && (
         <form
           onSubmit={handleSubmit}
@@ -1209,9 +1478,24 @@ export function CustomersView({
           className="rounded-xl border border-[var(--app-accent-soft-border)] bg-white dark:bg-slate-900 p-5 space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              {editing.id ? 'Modifica Cliente' : 'Nuovo Cliente in Rubrica'}
-            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                {editing.id ? 'Modifica Cliente' : 'Nuovo Cliente in Rubrica'}
+              </h3>
+              {liveCustomerMatches.length > 0 && (
+                <span
+                  data-testid="directory-live-match-badge"
+                  className="inline-flex items-center gap-1 rounded-md border border-amber-300 dark:border-amber-700 bg-amber-100/90 dark:bg-amber-950/60 px-2 py-0.5 text-[11px] font-semibold text-amber-900 dark:text-amber-200"
+                >
+                  <UserCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>
+                    {liveCustomerMatches.length === 1
+                      ? '1 cliente esistente evidenziato'
+                      : `${liveCustomerMatches.length} clienti esistenti evidenziati`}
+                  </span>
+                </span>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => {
@@ -1225,12 +1509,47 @@ export function CustomersView({
             </button>
           </div>
 
+          {/* Active recalled / edited customer indicator (same as Riquadro 01) */}
+          {linkedEditingCustomer && (
+            <div
+              data-testid="recalled-customer-banner"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/70 dark:bg-emerald-950/30 px-3 py-2 text-xs"
+            >
+              <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-200">
+                <UserCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  Cliente richiamato dalla rubrica:{' '}
+                  <strong className="font-semibold">
+                    {linkedEditingCustomer.lastName} {linkedEditingCustomer.firstName}
+                  </strong>
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="unlink-reset-customer-btn"
+                onClick={handleResetToNewCustomer}
+                className="inline-flex items-center gap-1 rounded-md border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 px-2 py-1 text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 transition-colors hover:bg-emerald-50 dark:hover:bg-emerald-950 whitespace-nowrap"
+              >
+                <UserX className="h-3 w-3" aria-hidden="true" />
+                <span>Nuovo cliente</span>
+              </button>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {visibleCustomerFields.map((field) => {
               const inputId = `cust-field-${field.id}`;
               const value = getCustomerFieldValue(editing, field.id);
               const errMsg = fieldErrors[field.id] || '';
               const isMono = field.type === 'tel' || field.type === 'number' || field.type === 'date';
+              const isNameSuggestField = field.id === 'lastName' || field.id === 'firstName';
+              const nameSuggestKey = isNameSuggestField
+                ? (field.id as 'lastName' | 'firstName')
+                : null;
+              const showSuggestions =
+                nameSuggestKey !== null &&
+                activeNameSuggestField === nameSuggestKey &&
+                liveCustomerMatches.length > 0;
 
               return (
                 <div
@@ -1267,6 +1586,102 @@ export function CustomersView({
                           : 'border-slate-300 dark:border-slate-700 focus:border-[var(--app-accent)] focus:ring-[var(--app-accent)]/15'
                       }`}
                     />
+                  ) : nameSuggestKey ? (
+                    <div className="relative mt-1">
+                      <input
+                        id={inputId}
+                        data-testid={`customer-input-${field.id}`}
+                        type="text"
+                        required={field.required}
+                        autoComplete="off"
+                        role="combobox"
+                        aria-autocomplete="list"
+                        aria-expanded={showSuggestions}
+                        aria-controls={`cust-${nameSuggestKey}-suggestions`}
+                        aria-invalid={Boolean(errMsg)}
+                        value={value}
+                        placeholder={
+                          field.placeholder ||
+                          (nameSuggestKey === 'lastName' ? 'es. Bellini' : 'es. Marco')
+                        }
+                        onFocus={() => {
+                          if (liveCustomerMatches.length > 0) {
+                            setActiveNameSuggestField(nameSuggestKey);
+                            setNameSuggestActiveIndex(-1);
+                          }
+                        }}
+                        onBlur={() => handleNameFieldBlur(field)}
+                        onKeyDown={(e) => handleNameFieldKeyDown(e, nameSuggestKey)}
+                        onChange={(e) => handleNameFieldChange(nameSuggestKey, e.target.value)}
+                        className={`w-full rounded-lg border bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 ${
+                          errMsg
+                            ? 'border-red-400 dark:border-red-600 focus:border-red-500 focus:ring-red-500/15'
+                            : 'border-slate-300 dark:border-slate-700 focus:border-[var(--app-accent)] focus:ring-[var(--app-accent)]/15'
+                        }`}
+                      />
+                      {showSuggestions && (
+                        <div
+                          id={`cust-${nameSuggestKey}-suggestions`}
+                          data-testid="customer-name-suggestions"
+                          role="listbox"
+                          aria-label={
+                            nameSuggestKey === 'lastName'
+                              ? 'Clienti esistenti suggeriti per cognome'
+                              : 'Clienti esistenti suggeriti per nome'
+                          }
+                          className="absolute left-0 right-0 sm:min-w-[300px] top-full z-30 mt-1 overflow-hidden rounded-lg border border-amber-300 dark:border-amber-700/80 bg-white dark:bg-slate-900 shadow-lg"
+                        >
+                          <div className="flex items-center justify-between border-b border-amber-100 dark:border-amber-900/50 bg-amber-50/90 dark:bg-amber-950/50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 dark:text-amber-200">
+                            <span className="inline-flex items-center gap-1">
+                              <UserCheck className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              <span>
+                                {liveCustomerMatches.length === 1
+                                  ? 'Cliente già presente in rubrica'
+                                  : `${liveCustomerMatches.length} clienti già presenti in rubrica`}
+                              </span>
+                            </span>
+                          </div>
+                          <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                            {liveCustomerMatches.map((cust, idx) => (
+                              <button
+                                key={cust.id}
+                                type="button"
+                                role="option"
+                                aria-selected={idx === nameSuggestActiveIndex}
+                                data-suggestion-customer-id={cust.id}
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => handleRecallExistingCustomer(cust)}
+                                className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
+                                  idx === nameSuggestActiveIndex
+                                    ? 'bg-amber-50 dark:bg-amber-950/60'
+                                    : 'hover:bg-amber-50/70 dark:hover:bg-amber-950/40'
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate font-semibold text-slate-900 dark:text-slate-100">
+                                    {renderHighlightedMatch(
+                                      cust.lastName || '',
+                                      editing.lastName || ''
+                                    )}{' '}
+                                    {renderHighlightedMatch(
+                                      cust.firstName || '',
+                                      editing.firstName || ''
+                                    )}
+                                  </p>
+                                  <p className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                    {cust.phone || 'Nessun cellulare'}
+                                    {cust.email ? ` · ${cust.email}` : ''}
+                                  </p>
+                                </div>
+                                <span className="shrink-0 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                                  Richiama
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   ) : (
                     <input
                       id={inputId}
@@ -1275,7 +1690,14 @@ export function CustomersView({
                       required={field.required}
                       aria-invalid={Boolean(errMsg)}
                       value={value}
-                      placeholder={field.placeholder || ''}
+                      placeholder={
+                        field.placeholder ||
+                        (field.id === 'phone'
+                          ? 'es. 333 1234567'
+                          : field.id === 'phone2'
+                            ? 'Recapito alternativo (opzionale)'
+                            : '')
+                      }
                       onBlur={() => {
                         if (field.type === 'email') {
                           setFieldErrors((prev) => ({
@@ -1283,6 +1705,11 @@ export function CustomersView({
                             [field.id]: isValidEmailFormat(value)
                               ? ''
                               : 'Formato e-mail non valido: usa la forma nome@dominio.it',
+                          }));
+                        } else if (field.required && !value.trim()) {
+                          setFieldErrors((prev) => ({
+                            ...prev,
+                            [field.id]: `Il campo «${field.label}» è obbligatorio.`,
                           }));
                         }
                       }}
@@ -1303,7 +1730,7 @@ export function CustomersView({
                         }
                       }}
                       className={`mt-1 w-full rounded-lg border bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 ${
-                        isMono ? 'font-mono' : ''
+                        isMono ? 'font-mono tabular-nums' : ''
                       } ${
                         errMsg
                           ? 'border-red-400 dark:border-red-600 focus:border-red-500 focus:ring-red-500/15'
@@ -1334,6 +1761,10 @@ export function CustomersView({
             <button
               type="button"
               onClick={() => {
+                dismissedDuplicateKeyRef.current = '';
+                setActiveNameSuggestField(null);
+                setNameSuggestActiveIndex(-1);
+                setDuplicatePrompt(null);
                 setFieldErrors({});
                 setFormError('');
                 setEditing(null);
@@ -1344,6 +1775,7 @@ export function CustomersView({
             </button>
             <button
               type="submit"
+              data-testid="save-customer-submit-btn"
               disabled={saving}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--app-accent)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--app-accent-hover)]"
             >
@@ -1359,7 +1791,7 @@ export function CustomersView({
           <table className="w-full border-collapse text-left text-sm">
             <thead>
               <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/70 text-xs font-semibold text-slate-600 dark:text-slate-300">
-                <th className="px-4 py-3">Cliente</th>
+                <th className="px-4 py-3">Cliente (Cognome Nome)</th>
                 <th className="px-4 py-3">Telefono</th>
                 <th className="px-4 py-3">Email</th>
                 <th className="px-4 py-3 text-right">Schede</th>
@@ -1375,15 +1807,62 @@ export function CustomersView({
                 </tr>
               ) : (
                 filtered.map((c) => {
+                  const isSelected = Boolean(editing?.id && editing.id === c.id);
+                  const isLiveMatch = Boolean(editing && !isSelected && liveCustomerMatchIds.has(c.id));
+                  const hasName = Boolean(c.lastName || c.firstName);
+                  const displayName = `${c.lastName || ''} ${c.firstName || ''}`.trim() || 'Cliente senza nome';
                   const populatedCustom = visibleCustomFields
                     .map((f) => ({ label: f.label, value: (c.customFields?.[f.id] || '').trim() }))
                     .filter((entry) => entry.value.length > 0);
                   return (
-                    <tr key={c.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/50">
+                    <tr
+                      key={c.id}
+                      data-customer-row-id={c.id}
+                      data-customer-match={isLiveMatch ? 'true' : undefined}
+                      className={
+                        isSelected
+                          ? 'bg-sky-50/90 dark:bg-sky-950/35'
+                          : isLiveMatch
+                            ? 'border-l-4 border-l-amber-500 bg-amber-50/90 dark:bg-amber-950/40'
+                            : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/50'
+                      }
+                    >
                       <td className="px-4 py-3">
-                        <div className="font-semibold text-slate-900 dark:text-slate-100">
-                          {c.firstName} {c.lastName}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`font-semibold ${
+                              isSelected
+                                ? 'text-[var(--app-accent)]'
+                                : isLiveMatch
+                                  ? 'text-amber-950 dark:text-amber-100'
+                                  : 'text-slate-900 dark:text-slate-100'
+                            }`}
+                          >
+                            {!hasName ? (
+                              'Cliente senza nome'
+                            ) : isLiveMatch && editing ? (
+                              <>
+                                {c.lastName &&
+                                  renderHighlightedMatch(c.lastName, editing.lastName || '')}
+                                {c.lastName && c.firstName ? ' ' : ''}
+                                {c.firstName &&
+                                  renderHighlightedMatch(c.firstName, editing.firstName || '')}
+                              </>
+                            ) : (
+                              displayName
+                            )}
+                          </span>
+                          {isLiveMatch && (
+                            <span className="inline-flex items-center rounded bg-amber-200/90 dark:bg-amber-800/70 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-900 dark:text-amber-100">
+                              Già presente
+                            </span>
+                          )}
                         </div>
+                        {c.notes && (
+                          <div className="mt-0.5 truncate max-w-md text-[11px] text-slate-500 dark:text-slate-400">
+                            {c.notes}
+                          </div>
+                        )}
                         {populatedCustom.length > 0 && (
                           <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                             {populatedCustom.map((item) => (
@@ -1398,7 +1877,12 @@ export function CustomersView({
                         )}
                       </td>
                       <td className="px-4 py-3 font-mono text-xs tabular-nums text-slate-700 dark:text-slate-300">
-                        {c.phone || '—'}
+                        <div>{c.phone || '—'}</div>
+                        {c.phone2 && (
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {c.phone2}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-400">
                         {c.email || '—'}
@@ -1408,10 +1892,19 @@ export function CustomersView({
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex items-center justify-end gap-1.5">
+                          {isLiveMatch && (
+                            <button
+                              type="button"
+                              onClick={() => handleRecallExistingCustomer(c)}
+                              className="inline-flex items-center rounded-md border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-semibold text-amber-800 dark:text-amber-200 hover:bg-amber-50 dark:hover:bg-amber-950 whitespace-nowrap"
+                            >
+                              Richiama
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onStartRepairForCustomer(c)}
-                            title={`Nuova riparazione per ${c.firstName} ${c.lastName}`}
+                            title={`Nuova riparazione per ${displayName}`}
                             className="inline-flex items-center gap-1 rounded-md border border-[var(--app-accent-soft-border)] bg-[var(--app-accent-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--app-accent-soft-text)] hover:opacity-90 whitespace-nowrap"
                           >
                             <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1419,12 +1912,8 @@ export function CustomersView({
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              setFieldErrors({});
-                              setFormError('');
-                              setEditing({ ...c, customFields: { ...(c.customFields || {}) } });
-                            }}
-                            aria-label={`Modifica cliente ${c.firstName} ${c.lastName}`}
+                            onClick={() => handleRecallExistingCustomer(c)}
+                            aria-label={`Modifica cliente ${displayName}`}
                             className="rounded-md p-1.5 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100"
                           >
                             <Edit2 className="h-4 w-4" aria-hidden="true" />
@@ -1432,7 +1921,7 @@ export function CustomersView({
                           <button
                             type="button"
                             onClick={() => onDeleteCustomer(c)}
-                            aria-label={`Elimina cliente ${c.firstName} ${c.lastName}`}
+                            aria-label={`Elimina cliente ${displayName}`}
                             className="rounded-md p-1.5 text-slate-400 hover:bg-red-50 dark:hover:bg-red-950/60 hover:text-red-600 dark:hover:text-red-400"
                           >
                             <Trash2 className="h-4 w-4" aria-hidden="true" />
@@ -1593,11 +2082,37 @@ export function CustomersView({
 
               {/* Configured Fields List */}
               <div>
-                <div className="mb-2 flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                   <span>Campi presenti nel modulo cliente</span>
-                  <span className="font-mono tabular-nums">
-                    Visibili: {visibleCustomerFields.length} / {customerFields.length}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono tabular-nums mr-1">
+                      Visibili: {visibleCustomerFields.length} / {customerFields.length}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="customer-fields-show-all-btn"
+                      disabled={fieldsSaving || visibleCustomerFields.length === customerFields.length}
+                      onClick={() => void handleSetAllCustomerFieldsVisible(true)}
+                      className="inline-flex h-6 items-center gap-1 rounded-md border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/80 dark:bg-emerald-950/40 px-2 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 transition-colors hover:bg-emerald-100/80 dark:hover:bg-emerald-950/70 disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+                    >
+                      <Eye className="h-3 w-3" aria-hidden="true" />
+                      <span>Mostra tutti</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="customer-fields-hide-all-btn"
+                      disabled={
+                        fieldsSaving ||
+                        customerFields.every((f) => f.id === 'firstName' || !f.visible)
+                      }
+                      title="Nascondi tutti i campi facoltativi (mantiene visibile il campo principale Nome)"
+                      onClick={() => void handleSetAllCustomerFieldsVisible(false)}
+                      className="inline-flex h-6 items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300 transition-colors hover:bg-slate-100 hover:text-slate-800 dark:hover:bg-slate-700 dark:hover:text-slate-100 disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+                    >
+                      <EyeOff className="h-3 w-3" aria-hidden="true" />
+                      <span>Nascondi tutti</span>
+                    </button>
+                  </div>
                 </div>
 
                 <ul className="space-y-1.5">
@@ -2035,6 +2550,151 @@ export function CustomersView({
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Duplicate Cognome + Nome Warning Popup Modal (exact same behavior as Riquadro 01) */}
+      {duplicatePrompt && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-[2px] no-print"
+          role="dialog"
+          aria-modal="true"
+          data-testid="customer-duplicate-modal"
+          aria-labelledby="customers-duplicate-title"
+          aria-describedby="customers-duplicate-desc"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) handleCancelDuplicatePrompt();
+          }}
+        >
+          <div className="w-full max-w-md overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 px-5 py-4">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400">
+                  <AlertTriangle className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <div>
+                  <h3
+                    id="customers-duplicate-title"
+                    className="text-sm font-semibold text-slate-900 dark:text-slate-100"
+                  >
+                    Cliente già presente in rubrica
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Rilevata omonimia su Cognome e Nome
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Chiudi avviso"
+                onClick={handleCancelDuplicatePrompt}
+                className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="space-y-4 px-5 py-4">
+              <p
+                id="customers-duplicate-desc"
+                className="text-sm leading-relaxed text-slate-700 dark:text-slate-300"
+              >
+                {duplicatePrompt.match.existingCount === 1 ? (
+                  <>
+                    Esiste già un cliente registrato come{' '}
+                    <strong className="font-semibold text-slate-900 dark:text-slate-100">
+                      {duplicatePrompt.lastName} {duplicatePrompt.match.baseFirstName}
+                    </strong>
+                    .
+                  </>
+                ) : (
+                  <>
+                    Esistono già{' '}
+                    <strong className="font-semibold text-slate-900 dark:text-slate-100">
+                      {duplicatePrompt.match.existingCount} clienti
+                    </strong>{' '}
+                    registrati con cognome{' '}
+                    <strong className="font-semibold text-slate-900 dark:text-slate-100">
+                      {duplicatePrompt.lastName}
+                    </strong>{' '}
+                    e nome{' '}
+                    <strong className="font-semibold text-slate-900 dark:text-slate-100">
+                      {duplicatePrompt.match.baseFirstName}
+                    </strong>
+                    .
+                  </>
+                )}{' '}
+                Per registrarlo come nuovo cliente, al campo <strong>Nome</strong> verrà aggiunto{' '}
+                <strong className="font-mono font-bold text-amber-700 dark:text-amber-300">
+                  ({duplicatePrompt.match.occurrenceNumber})
+                </strong>
+                .
+              </p>
+
+              <div className="rounded-lg border border-amber-200 dark:border-amber-800/80 bg-amber-50/80 dark:bg-amber-950/40 px-3.5 py-2.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-amber-800 dark:text-amber-300">
+                  Nuovo nominativo proposto
+                </p>
+                <p className="mt-0.5 text-sm font-bold text-slate-900 dark:text-slate-100">
+                  {duplicatePrompt.lastName}{' '}
+                  <span className="text-amber-700 dark:text-amber-300">
+                    {duplicatePrompt.match.suggestedFirstName}
+                  </span>
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <p className="text-xs font-semibold text-slate-600 dark:text-slate-400">
+                  Oppure richiama il cliente già esistente dalla rubrica:
+                </p>
+                <div className="max-h-32 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50">
+                  {duplicatePrompt.match.matchedCustomers.map((existing) => (
+                    <div
+                      key={existing.id}
+                      className="flex items-center justify-between gap-3 px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          {existing.lastName} {existing.firstName}
+                        </p>
+                        <p className="truncate font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                          {existing.phone || 'Nessun cellulare'}
+                          {existing.email ? ` · ${existing.email}` : ''}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="duplicate-modal-recall-btn"
+                        onClick={() => handleRecallExistingCustomer(existing)}
+                        className="inline-flex h-7 items-center rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 text-xs font-semibold text-slate-800 dark:text-slate-100 transition-colors hover:border-[var(--app-accent)] hover:text-[var(--app-accent)] whitespace-nowrap shrink-0"
+                      >
+                        Richiama questo cliente
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/40 px-5 py-3.5">
+              <button
+                type="button"
+                data-testid="duplicate-modal-cancel-btn"
+                onClick={handleCancelDuplicatePrompt}
+                className="inline-flex h-9 items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors hover:bg-slate-100 dark:hover:bg-slate-700"
+              >
+                Annulla
+              </button>
+              <button
+                type="button"
+                data-testid="duplicate-modal-confirm-suffix-btn"
+                onClick={handleConfirmDuplicateSuffix}
+                className="inline-flex h-9 items-center rounded-lg bg-[var(--app-accent)] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[var(--app-accent-hover)]"
+              >
+                Conferma e usa «{duplicatePrompt.match.suggestedFirstName}»
+              </button>
+            </div>
           </div>
         </div>
       )}

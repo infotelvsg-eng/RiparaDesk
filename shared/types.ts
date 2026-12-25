@@ -51,6 +51,8 @@ export interface DevicePhoto {
   name: string;
   dataUrl: string;
   addedAt: string;
+  capturedAt?: string;
+  timestamped?: boolean;
 }
 
 export interface RepairAttachment {
@@ -132,8 +134,12 @@ export interface RepairTicket {
   reportedIssue: string;
   entryDate?: string; // YYYY-MM-DD
   estimatedDeliveryDate?: string; // YYYY-MM-DD
+  estimatedDeliveryTime?: string; // HH:mm
+  quickRepair?: boolean;
+  quoteDescription?: string;
   quoteAmount?: number;
   quoteConfirmed?: boolean;
+  quoteRejected?: boolean;
   depositAmount?: number;
   warranty90Days?: boolean;
   warrantyPurchase?: boolean;
@@ -149,6 +155,8 @@ export interface RepairTicket {
   deliveryNotes?: string;
   repairDiscount?: number;
   urgent?: boolean;
+  stagnationSollecitoKey?: string;
+  stagnationReminderAckKey?: string;
   customerSignature?: string; // PNG data URL (data:image/png;base64,...)
   customerSignatureSignedAt?: string;
   attachmentNotes?: string;
@@ -220,6 +228,7 @@ export type SparePartStatus =
   | 'consegnato';
 export type SparePartQuality = string;
 export type SparePartItemType = 'ricambio' | 'accessorio';
+export type QuotePurchaseVatMode = 'excl' | 'incl';
 
 export interface SparePart {
   id: string;
@@ -229,6 +238,8 @@ export interface SparePart {
   model: string;
   quality: SparePartQuality;
   purchasePrice?: number;
+  purchasePriceVatMode?: QuotePurchaseVatMode;
+  purchasePriceExclVat?: number;
   laborCost?: number;
   price: number;
   quantity: number;
@@ -237,6 +248,8 @@ export interface SparePart {
   linkedTicketNumber?: string;
   customerId?: string;
   customerName?: string;
+  customerFirstName?: string;
+  customerLastName?: string;
   customerPhone?: string;
   requestDate?: string; // YYYY-MM-DD
   deliveryDate?: string; // YYYY-MM-DD
@@ -255,6 +268,8 @@ export interface Appointment {
   id: string;
   customerId?: string;
   customerName: string;
+  customerFirstName?: string;
+  customerLastName?: string;
   phone: string;
   deviceModel: string;
   reason: string;
@@ -269,18 +284,103 @@ export interface Appointment {
   updatedAt: string;
 }
 
+export type ReminderStatus = 'attivo' | 'completato';
+
+export interface Reminder {
+  id: string;
+  date: string; // YYYY-MM-DD
+  customerId?: string;
+  customerName: string;
+  phone: string;
+  activity: string;
+  status: ReminderStatus;
+  completedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UsedValuationLink {
+  id: string;
+  label: string;
+  url: string;
+}
+
+export type UsedPurchasePaymentMethod = 'contanti' | 'bonifico';
+
+export interface UsedPurchaseDocumentAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+  addedAt: string;
+}
+
+export interface UsedPurchase {
+  id: string;
+  progressiveNumber?: string;
+  sellerLastName: string;
+  sellerFirstName: string;
+  sellerPhone: string;
+  documentType: string;
+  documentNumber: string;
+  documentIssueDate: string; // YYYY-MM-DD
+  documentExpiryDate: string; // YYYY-MM-DD
+  brand: string;
+  model: string;
+  imeiOrSerial: string;
+  purchasePrice: number;
+  paymentMethod: UsedPurchasePaymentMethod;
+  purchaseDate: string; // YYYY-MM-DD
+  purchaseTime: string; // HH:mm
+  purchasePlace?: string;
+  sellerSignature?: string;
+  sellerSignedAt?: string;
+  documentAttachments?: UsedPurchaseDocumentAttachment[];
+  operatorName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export type AppThemeMode = 'chiaro' | 'scuro';
 export type AppThemeAccent = 'blu' | 'smeraldo' | 'indaco' | 'ambra' | 'rubino' | 'grafite';
 export type AppSidebarStyle = 'scura' | 'chiara' | 'coordinata';
+export type AppThemeBorderRadius = 'squadrato' | 'normale' | 'arrotondato' | 'pillola';
+export type AppThemeDensity = 'compatta' | 'normale' | 'ampia';
+export type AppThemeCardElevation = 'piatto' | 'morbido' | 'elevato' | 'contorno';
+export type AppThemeFontFamily = 'jakarta' | 'sistema' | 'inter' | 'mono';
+export type AppThemeContrast = 'standard' | 'alto';
+
+export interface ElementColorOverride {
+  bgHex?: string;
+  textHex?: string;
+  borderHex?: string;
+  borderForceSolid?: boolean;
+  label?: string;
+}
 
 export interface AppThemeConfig {
   mode: AppThemeMode;
   accent: AppThemeAccent;
   sidebarStyle: AppSidebarStyle;
   fontScale: number;
+  customAccentHex: string;
+  pageBgHex: string;
+  surfaceBgHex: string;
+  headerBgHex: string;
+  textColorHex: string;
+  borderColorHex: string;
+  focusFieldBgHex: string;
+  borderRadius: AppThemeBorderRadius;
+  density: AppThemeDensity;
+  cardElevation: AppThemeCardElevation;
+  fontFamily: AppThemeFontFamily;
+  contrast: AppThemeContrast;
+  reducedMotion: boolean;
+  elementOverrides?: Record<string, ElementColorOverride>;
+  repairsListTextSizes?: Record<string, number>;
 }
 
-export type AutoBackupScope = 'database' | 'full_app';
+export type AutoBackupScope = 'database';
 export type AutoBackupFrequency = 'hourly' | 'daily' | 'weekly' | 'monthly';
 export type AutoBackupTrigger = 'manual' | 'startup' | 'scheduled';
 
@@ -300,6 +400,7 @@ export interface AutoBackupSettings {
   scope: AutoBackupScope;
   frequency: AutoBackupFrequency;
   destinationFolder: string;
+  mediaFolder?: string;
   lastBackupAt?: string;
   lastBackupFilename?: string;
   lastBackupScope?: AutoBackupScope;
@@ -315,6 +416,59 @@ export interface BackupInfo {
   backups: AutoBackupRecord[];
   attachmentsCount: number;
   databaseSizeBytes: number;
+  maxRetainedBackups: number;
+  storageEngine: 'sqlite';
+  dbFileName: string;
+  dbFilePath: string;
+  mediaFilesCount: number;
+  mediaSizeBytes: number;
+  mediaFolder: string;
+  mediaFolderPath: string;
+}
+
+export interface BackupInspectResult {
+  valid: true;
+  filename: string;
+  format: string;
+  createdAt?: string;
+  counts: {
+    repairs: number;
+    customers: number;
+    spares: number;
+    appointments: number;
+    reminders: number;
+    usedPurchases?: number;
+    mediaFiles: number;
+  };
+}
+
+export interface BrowseFolderEntry {
+  name: string;
+  path: string;
+}
+
+export interface BrowseFoldersResult {
+  currentPath: string;
+  parentPath: string | null;
+  roots: { label: string; path: string }[];
+  folders: BrowseFolderEntry[];
+  nativePickerAvailable: boolean;
+}
+
+export interface BackupRestoreResult {
+  ok: boolean;
+  restoredAt: string;
+  safetyBackupFilename?: string;
+  counts: {
+    repairs: number;
+    customers: number;
+    spares: number;
+    appointments: number;
+    reminders?: number;
+    usedPurchases?: number;
+    mediaFiles?: number;
+  };
+  backupInfo: BackupInfo;
 }
 
 export type ReceiptConditionScope = 'entrambe' | 'accettazione' | 'consegna';
@@ -328,9 +482,64 @@ export interface ReceiptConditionItem {
   order: number;
 }
 
+export type PrintProfileKey =
+  | 'quickAcceptance'
+  | 'quickDelivery'
+  | 'repairAcceptance'
+  | 'repairDelivery';
+
+export type PrintPaperFormat = 'a4' | 'thermal80mm';
+export type PrintOrientation = 'portrait' | 'landscape';
+
+export interface PrintProfileConfig {
+  printerName: string;
+  directPrintEnabled: boolean;
+  paperFormat: PrintPaperFormat;
+  copies: number;
+  orientation: PrintOrientation;
+  marginMm: number;
+  autoFitSinglePage: boolean;
+  includeConditions: boolean;
+  autoCut: boolean;
+}
+
+export interface PrintSettingsConfig {
+  quickAcceptance: PrintProfileConfig;
+  quickDelivery: PrintProfileConfig;
+  repairAcceptance: PrintProfileConfig;
+  repairDelivery: PrintProfileConfig;
+}
+
+export interface SystemPrinterInfo {
+  name: string;
+  isDefault: boolean;
+  status: string;
+  portOrUri?: string;
+}
+
+export interface SystemPrintersResponse {
+  printers: SystemPrinterInfo[];
+  defaultPrinter: string | null;
+  platform: string;
+  directPrintAvailable: boolean;
+  note?: string;
+}
+
+export interface DirectPrintReceiptResponse {
+  ok: boolean;
+  printedDirectly: boolean;
+  printerName: string;
+  copies: number;
+  paperFormat: PrintPaperFormat;
+  jobId?: string;
+  message: string;
+  fallbackReason?: string;
+}
+
 export interface ShopSettings {
   shopName: string;
   shopLogo?: string;
+  shopStamp?: string;
   shopAddress: string;
   shopPhone: string;
   shopEmail: string;
@@ -342,11 +551,13 @@ export interface ShopSettings {
   technicianSignatureSignedAt?: string;
   technicianSignatureName?: string;
   autoBackup?: AutoBackupSettings;
+  printSettings?: PrintSettingsConfig;
   theme?: AppThemeConfig;
   deviceTypes?: string[];
   hiddenDeviceTypes?: string[];
   deviceBrands?: string[];
   hiddenDeviceBrands?: string[];
+  deviceModels?: string[];
   quickFaults?: string[];
   hiddenQuickFaults?: string[];
   repairPartPresets?: string[];
@@ -357,6 +568,7 @@ export interface ShopSettings {
   hiddenSpareQualities?: string[];
   whatsappTemplates?: WhatsAppTemplate[];
   receiptConditions?: ReceiptConditionItem[];
+  usedValuationLinks?: UsedValuationLink[];
   statuses: StatusConfig[];
   columns: ColumnConfig[];
   quoteColumns?: QuoteColumnConfig[];
@@ -368,6 +580,8 @@ export interface DatabaseSnapshot {
   customers: Customer[];
   spares: SparePart[];
   appointments: Appointment[];
+  reminders: Reminder[];
+  usedPurchases?: UsedPurchase[];
   settings: ShopSettings;
 }
 
@@ -389,5 +603,134 @@ export type WSServerEvent =
   | { type: 'spare:deleted'; id: string; actorId?: string }
   | { type: 'appointment:upserted'; appointment: Appointment; actorId?: string }
   | { type: 'appointment:deleted'; id: string; actorId?: string }
+  | { type: 'reminder:upserted'; reminder: Reminder; actorId?: string }
+  | { type: 'reminder:deleted'; id: string; actorId?: string }
+  | { type: 'usedPurchase:upserted'; usedPurchase: UsedPurchase; actorId?: string }
+  | { type: 'usedPurchase:deleted'; id: string; actorId?: string }
   | { type: 'settings:updated'; settings: ShopSettings; actorId?: string }
-  | { type: 'operators:updated'; operators: Operator[]; actorId?: string };
+  | { type: 'operators:updated'; operators: Operator[]; actorId?: string }
+  | { type: 'database:restored'; actorId?: string };
+
+export interface AppIntegrityReport {
+  databaseOk: boolean;
+  databaseMessages: string[];
+  missingMediaCount: number;
+  checkedAt: string;
+}
+
+export interface AppMaintenanceStatus {
+  database: {
+    dbFileBytes: number;
+    walFileBytes: number;
+    shmFileBytes: number;
+    totalBytes: number;
+    pageSize: number;
+    pageCount: number;
+    freelistCount: number;
+    reclaimableBytes: number;
+  };
+  media: {
+    totalFiles: number;
+    totalBytes: number;
+    referencedFiles: number;
+    orphanFiles: number;
+    orphanBytes: number;
+    missingReferences: number;
+  };
+  backups: {
+    count: number;
+    totalBytes: number;
+  };
+  records: {
+    repairs: number;
+    customers: number;
+    spares: number;
+    appointments: number;
+    reminders: number;
+    usedPurchases?: number;
+    operators: number;
+    total: number;
+  };
+  tempSessionsCount: number;
+  lastMaintenanceAt?: string;
+  checkedAt: string;
+}
+
+export interface AppMaintenanceActionResult {
+  ok: boolean;
+  action: 'clear-cache' | 'optimize-db' | 'clean-orphans' | 'integrity-check' | 'full-health-check';
+  summary: string;
+  details: {
+    clearedTempSessions?: number;
+    bytesBefore?: number;
+    bytesAfter?: number;
+    bytesSaved?: number;
+    orphanFilesRemoved?: number;
+    orphanBytesFreed?: number;
+    expiredAppointmentsRemoved?: number;
+    expiredOrdersRemoved?: number;
+    expiredRemindersRemoved?: number;
+    integrity?: AppIntegrityReport;
+  };
+  status: AppMaintenanceStatus;
+}
+
+export type LicensePlan = 'trial' | 'standard' | 'pro' | 'enterprise';
+
+export type LicenseStatus = 'attivo' | 'sospeso' | 'revocato' | 'scaduto';
+
+export interface LicenseInstallationBinding {
+  installationId: string;
+  label?: string;
+  activatedAt: string;
+  lastSeenAt: string;
+}
+
+export interface LicenseRecord {
+  id: string;
+  serialKey: string;
+  customerName: string;
+  customerCompany?: string;
+  customerEmail?: string;
+  customerPhone?: string;
+  customerVat?: string;
+  plan: LicensePlan;
+  status: LicenseStatus;
+  maxActivations: number;
+  boundInstallations: LicenseInstallationBinding[];
+  issuedAt: string;
+  activatedAt?: string;
+  expiresAt?: string; // ISO YYYY-MM-DD or undefined for lifetime
+  notes?: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ActiveLicenseSummary {
+  serialKey: string;
+  customerName: string;
+  customerCompany?: string;
+  plan: LicensePlan;
+  status: LicenseStatus;
+  expiresAt?: string;
+  activatedAt?: string;
+  maxActivations: number;
+  activeInstallations: number;
+}
+
+export interface LicenseGateStatus {
+  valid: boolean;
+  reason?: 'missing' | 'not_found' | 'invalid_format' | 'suspended' | 'revoked' | 'expired' | 'limit_reached' | 'remote_error';
+  message?: string;
+  installationId: string;
+  hasActiveSerial: boolean;
+  activeSerialMasked?: string;
+  license?: ActiveLicenseSummary | null;
+  remoteServerConfigured: boolean;
+  vendorPasscodeConfigured: boolean;
+  hasOperators: boolean;
+  checkedAt: string;
+}
+
+

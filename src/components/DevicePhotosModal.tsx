@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Download, ImageIcon, QrCode, Trash2, X } from 'lucide-react';
+import { extractMediaFileExtension, formatPhotoCaptureTimestamp } from '../../shared/logic';
 import type { DevicePhoto } from '../../shared/types';
 
 interface DevicePhotosModalProps {
@@ -44,10 +45,8 @@ export function DevicePhotosModal({
   const activePhoto = photos.find((p) => p.id === activeId) || photos[0] || null;
 
   const handleDownloadPhoto = (photo: DevicePhoto) => {
-    const mimeMatch = /^data:image\/(jpeg|jpg|png|webp|gif);base64,/i.exec(photo.dataUrl || '');
-    if (!mimeMatch) return;
-    const rawExt = mimeMatch[1].toLowerCase();
-    const ext = rawExt === 'jpeg' ? 'jpg' : rawExt;
+    const ext = extractMediaFileExtension(photo.dataUrl);
+    if (!ext || ext === 'pdf') return;
     const baseName = (photo.name || 'foto-dispositivo')
       .trim()
       .replace(/[/\\:*?"<>|]+/g, '_')
@@ -131,12 +130,22 @@ export function DevicePhotosModal({
               {/* Primary preview frame */}
               <div className="relative flex min-h-[260px] max-h-[52vh] items-center justify-center overflow-hidden rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 p-2">
                 {activePhoto.dataUrl ? (
-                  <img
-                    src={activePhoto.dataUrl}
-                    alt={activePhoto.name || 'Foto dispositivo'}
-                    referrerPolicy="no-referrer"
-                    className="max-h-[48vh] w-auto max-w-full rounded object-contain"
-                  />
+                  <div className="relative inline-flex max-h-[48vh] max-w-full items-center justify-center">
+                    <img
+                      src={activePhoto.dataUrl}
+                      alt={activePhoto.name || 'Foto dispositivo'}
+                      referrerPolicy="no-referrer"
+                      className="max-h-[48vh] w-auto max-w-full rounded object-contain"
+                    />
+                    {!activePhoto.timestamped && (activePhoto.capturedAt || activePhoto.addedAt) && (
+                      <span
+                        data-testid="photo-yellow-timestamp-overlay"
+                        className="pointer-events-none absolute right-2 bottom-2 rounded bg-black/65 px-2 py-0.5 font-mono text-xs font-bold tracking-tight text-yellow-300 shadow-xs"
+                      >
+                        {formatPhotoCaptureTimestamp(activePhoto.capturedAt || activePhoto.addedAt)}
+                      </span>
+                    )}
+                  </div>
                 ) : null}
               </div>
 
@@ -146,19 +155,13 @@ export function DevicePhotosModal({
                   <span className="font-semibold text-slate-800 dark:text-slate-200">
                     {activePhoto.name || 'Foto dispositivo'}
                   </span>
-                  {activePhoto.addedAt && (
+                  {(activePhoto.capturedAt || activePhoto.addedAt) && (
                     <>
                       <span aria-hidden="true" className="mx-1.5">
                         ·
                       </span>
                       <span className="font-mono tabular-nums">
-                        {new Date(activePhoto.addedAt).toLocaleString('it-IT', {
-                          day: '2-digit',
-                          month: '2-digit',
-                          year: 'numeric',
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
+                        {formatPhotoCaptureTimestamp(activePhoto.capturedAt || activePhoto.addedAt)}
                       </span>
                     </>
                   )}

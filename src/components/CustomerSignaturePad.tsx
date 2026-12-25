@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Download, Eraser, PenTool, RotateCcw, Trash2, Undo2 } from 'lucide-react';
+import { isValidPngSignatureDataUrl } from '../../shared/logic';
 
 interface Point {
   x: number;
@@ -70,9 +71,7 @@ export function CustomerSignaturePad({
   onSaveSignature,
   onClearSignature,
 }: CustomerSignaturePadProps) {
-  const hasSavedSignature = Boolean(
-    signatureDataUrl && signatureDataUrl.startsWith('data:image/png;base64,')
-  );
+  const hasSavedSignature = isValidPngSignatureDataUrl(signatureDataUrl);
 
   const [isEditing, setIsEditing] = useState<boolean>(() => !hasSavedSignature);
   const [strokeCount, setStrokeCount] = useState<number>(0);

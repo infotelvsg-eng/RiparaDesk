@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, PackagePlus, ShoppingCart, X } from 'lucide-react';
 import {
   formatEuro,
@@ -15,6 +15,7 @@ import type {
   SparePartStatus,
 } from '../../shared/types';
 import { EuroPriceInput } from './EuroPriceInput';
+import { usePresetSuggestionPrompt } from './PresetSuggestionPromptProvider';
 
 interface OrderSpareForRepairModalProps {
   open: boolean;
@@ -68,6 +69,8 @@ export function OrderSpareForRepairModal({
   onSaveSpare,
   onClose,
 }: OrderSpareForRepairModalProps) {
+  const { promptAddPresetIfMissing } = usePresetSuggestionPrompt();
+  const brandFocusRef = useRef('');
   const configuredCategories = useMemo(
     () => normalizeSpareCategories(settings.spareCategories),
     [settings.spareCategories]
@@ -314,6 +317,18 @@ export function OrderSpareForRepairModal({
                   list="modal-spare-brand-list"
                   required
                   value={brand}
+                  onFocus={() => {
+                    brandFocusRef.current = brand;
+                  }}
+                  onBlur={() => {
+                    const currentVal = brand.trim();
+                    if (currentVal && currentVal !== brandFocusRef.current.trim()) {
+                      promptAddPresetIfMissing({
+                        key: 'deviceBrands',
+                        value: currentVal,
+                      });
+                    }
+                  }}
                   onChange={(e) => setBrand(e.target.value)}
                   placeholder="es. Apple"
                   className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
@@ -396,7 +411,6 @@ export function OrderSpareForRepairModal({
                   <option value="da_ordinare">Da ordinare</option>
                   <option value="ordinato">Ordinato</option>
                   <option value="disponibile">Disponibile</option>
-                  <option value="consegnato">Consegnato</option>
                 </select>
               </div>
 

@@ -1,0 +1,67 @@
+appId: it.riparadesk.desktop
+productName: RiparaDesk
+copyright: Copyright © RiparaDesk
+
+directories:
+  buildResources: build
+  output: release
+
+asar: true
+asarUnpack:
+  - dist-electron/server.mjs
+  - dist/**
+
+files:
+  - dist/**
+  - dist-electron/**
+  - build/icon.ico
+  - build/icon.png
+  - package.json
+  - "!node_modules/vite/**"
+  - "!node_modules/@tailwindcss/**"
+  - "!node_modules/esbuild/**"
+  - "!node_modules/tsx/**"
+  - "!node_modules/typescript/**"
+
+extraResources:
+  - from: build/icon.ico
+    to: icon.ico
+
+# Modern Windows toolset without macOS symlinks (avoids Windows "Cannot create symbolic link" privilege errors)
+toolsets:
+  winCodeSign: "1.1.0"
+
+win:
+  icon: build/icon.ico
+  signExecutable: false
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: RiparaDesk-Setup-${version}.${ext}
+  requestedExecutionLevel: asInvoker
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: RiparaDesk
+  uninstallDisplayName: RiparaDesk - Gestionale Riparazioni
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  installerLanguages:
+    - it_IT
+  language: "1040"
+  deleteAppDataOnUninstall: false
+
+# Online auto-updates via GitHub Releases (automatically detects owner/repo in GitHub Actions)
+# For a custom HTTPS server instead of GitHub Releases, replace with:
+# publish:
+#   - provider: generic
+#     url: https://aggiornamenti.tuodominio.it/riparadesk/
+publish:
+  - provider: github
+    releaseType: release

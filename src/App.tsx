@@ -1,12 +1,34 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  buildCustomerPrefillFromRepair,
   buildDuplicatedRepairPayload,
   buildRepairPrefillFromAppointment,
+  buildStatusChangeRepairUpdate,
+  evaluateStagnantRepairs,
+  getItalianDateInputValue,
+  getOrdersSidebarCounts,
   isAccessoryOrder,
+  isDefaultDeliveredAccessories,
   type RepairDevicePrefill,
+  type StagnantRepairEntry,
+  type UniversalSearchResult,
 } from '../shared/logic';
-import { normalizeAppTheme } from '../shared/theme';
+import {
+  DEFAULT_FOCUS_FIELD_BG_HEX,
+  computeAccentPalette,
+  computeContrastText,
+  computeHeaderPalette,
+  normalizeAppTheme,
+  resolveFontFamilyStack,
+} from '../shared/theme';
+import {
+  DASHBOARD_NAV_STEP,
+  formatNavStepLabel,
+  isSameNavStep,
+  normalizeNavStep,
+  pushNavHistory,
+  resolvePreviousNavStep,
+  type AppNavStep,
+} from '../shared/navigation';
 import type {
   AppThemeConfig,
   Appointment,
@@ -15,39 +37,66 @@ import type {
   BackupInfo,
   ConnectedStation,
   Customer,
+  ElementColorOverride,
+  LicenseGateStatus,
   Operator,
   OperatorRole,
+  Reminder,
   RepairTicket,
   ShopSettings,
   SparePart,
   SparePartItemType,
+  UsedPurchase,
   WSServerEvent,
 } from '../shared/types';
 import { AppointmentsView } from './components/AppointmentsView';
+import { AppSidebar, type SidebarNavItemId } from './components/AppSidebar';
 import { AuthScreen } from './components/AuthScreen';
+import { BlockedCharacterToast } from './components/BlockedCharacterToast';
 import { ConfirmDialog } from './components/ConfirmDialog';
-import { DashboardView } from './components/DashboardView';
+import { DashboardView, type DashboardTargetSection } from './components/DashboardView';
+import { DesktopUpdateBanner } from './components/DesktopUpdateBanner';
+import { ElementColorInspector } from './components/ElementColorInspector';
 import { IncompleteAcceptanceDialog } from './components/IncompleteAcceptanceDialog';
+import { LicenseActivationScreen } from './components/LicenseActivationScreen';
 import { MobilePhotoCapturePage } from './components/MobilePhotoCapturePage';
+import { PresetSuggestionPromptProvider } from './components/PresetSuggestionPromptProvider';
 import { MobileSignaturePage } from './components/MobileSignaturePage';
 import { MobileUnlockPatternPage } from './components/MobileUnlockPatternPage';
 import { OrdersSparesAccessoriesView } from './components/OrdersSparesAccessoriesView';
 import { PrintReceiptStandalonePage } from './components/PrintReceiptStandalonePage';
+import { PublicAestheticProofPage } from './components/PublicAestheticProofPage';
 import { QuotesSparesView } from './components/QuotesSparesView';
+import { RemindersView } from './components/RemindersView';
 import type { IncompleteAcceptanceInfo } from './components/RepairDetailView';
+import { RepairsListTextSizeInspector } from './components/RepairsListTextSizeInspector';
 import { RepairsWorkspace, type RepairsSubTab } from './components/RepairsWorkspace';
+import { StagnantRepairsReminderModal } from './components/StagnantRepairsReminderModal';
+import {
+  StartupReminderModal,
+  hasStartupReminderItems,
+} from './components/StartupReminderModal';
 import { AppSettingsModal } from './components/AppSettingsModal';
+import { UsedDevicesView, type UsedDevicesSubTab } from './components/UsedDevicesView';
 import {
   TopBar,
   type SaveIndicatorState,
-  type TopBarBreadcrumbItem,
 } from './components/TopBar';
 import {
   api,
   connectRealtimeSync,
   getClientId,
   setSessionToken,
+  subscribeLicenseBlocked,
+  subscribeUnauthorized,
 } from './utils/api';
+import { installGlobalEnterToNextFieldRule } from './utils/enterKeyNavigation';
+import {
+  deleteGoogleCalendarEvent,
+  ensureGoogleCalendarAuthInitialized,
+  getGoogleCalendarToken,
+  triggerAutoReconnectIfNeeded,
+} from './utils/googleCalendar';
 import { installGlobalSentenceCaseRule } from './utils/uppercaseInput';
 
 const INACTIVITY_DASHBOARD_TIMEOUT_MS = 5 * 60 * 1000;
@@ -67,7 +116,7 @@ function isCompletelyBlankTicket(ticket: RepairTicket): boolean {
     !ticket.unlockCode.trim() &&
     !ticket.unlockCodePrivacy &&
     (ticket.unlockPattern?.length ?? 0) === 0 &&
-    !(ticket.deliveredAccessories || '').trim() &&
+    isDefaultDeliveredAccessories(ticket.deliveredAccessories) &&
     !ticket.reportedIssue.trim() &&
     !(ticket.aestheticNotes || '').trim() &&
     !ticket.internalNotes.trim() &&
@@ -86,7 +135,11 @@ function isCompletelyBlankTicket(ticket: RepairTicket): boolean {
     !(ticket.courtesyDeviceDetails || '').trim() &&
     !ticket.courtesyAccessoriesDelivered &&
     !(ticket.courtesyAccessoriesDetails || '').trim() &&
-    !(ticket.estimatedDeliveryDate || '').trim()
+    !(ticket.estimatedDeliveryDate || '').trim() &&
+    !(ticket.quoteDescription || '').trim() &&
+    !(ticket.quoteAmount && ticket.quoteAmount > 0) &&
+    !(ticket.depositAmount && ticket.depositAmount > 0) &&
+    !(ticket.repairDiscount && ticket.repairDiscount > 0)
   );
 }
 
@@ -101,9 +154,9 @@ function upsertById<T extends { id: string }>(list: T[], item: T, prepend = true
 }
 
 export default function App() {
-  const { signToken, photoToken, patternToken, printToken } = useMemo(() => {
+  const { signToken, photoToken, patternToken, printToken, proofToken } = useMemo(() => {
     if (typeof window === 'undefined') {
-      return { signToken: '', photoToken: '', patternToken: '', printToken: '' };
+      return { signToken: '', photoToken: '', patternToken: '', printToken: '', proofToken: '' };
     }
     const params = new URLSearchParams(window.location.search);
     return {
@@ -111,11 +164,16 @@ export default function App() {
       photoToken: (params.get('photoToken') || '').trim(),
       patternToken: (params.get('patternToken') || '').trim(),
       printToken: (params.get('printToken') || '').trim(),
+      proofToken: (params.get('proofToken') || '').trim(),
     };
   }, []);
 
   if (printToken) {
     return <PrintReceiptStandalonePage token={printToken} />;
+  }
+
+  if (proofToken) {
+    return <PublicAestheticProofPage token={proofToken} />;
   }
 
   if (signToken) {
@@ -136,14 +194,18 @@ export default function App() {
 function AuthenticatedApp() {
   const [bootLoading, setBootLoading] = useState(true);
   const [needsSetup, setNeedsSetup] = useState(false);
-  const [shopTitle, setShopTitle] = useState('RiparaDesk');
+  const [shopTitle, setShopTitle] = useState('RiparaSoft');
+  const [licenseStatus, setLicenseStatus] = useState<LicenseGateStatus | null>(null);
   const [operator, setOperator] = useState<Operator | null>(null);
   const [token, setToken] = useState<string | null>(null);
+  const [sessionNotice, setSessionNotice] = useState('');
 
   const [repairs, setRepairs] = useState<RepairTicket[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [spares, setSpares] = useState<SparePart[]>([]);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [reminders, setReminders] = useState<Reminder[]>([]);
+  const [usedPurchases, setUsedPurchases] = useState<UsedPurchase[]>([]);
   const [settings, setSettings] = useState<ShopSettings | null>(null);
   const [operators, setOperators] = useState<Operator[]>([]);
   const [backupInfo, setBackupInfo] = useState<BackupInfo | null>(null);
@@ -151,8 +213,12 @@ function AuthenticatedApp() {
   const [wsConnected, setWsConnected] = useState(false);
 
   const [activeSection, setActiveSection] = useState<
-    'dashboard' | 'riparazioni' | 'preventivi' | 'appuntamenti' | 'ordini'
+    'dashboard' | 'riparazioni' | 'preventivi' | 'appuntamenti' | 'promemoria' | 'ordini' | 'usato'
   >('dashboard');
+  const [usedSubTabIntent, setUsedSubTabIntent] = useState<{
+    tab: UsedDevicesSubTab;
+    nonce: number;
+  }>({ tab: 'valutazione', nonce: 0 });
   const [repairsSubTab, setRepairsSubTab] = useState<RepairsSubTab>('lista');
   const [selectedRepairId, setSelectedRepairId] = useState<string | null>(null);
   const [urgentOnlyFilter, setUrgentOnlyFilter] = useState(false);
@@ -160,21 +226,66 @@ function AuthenticatedApp() {
     query: string;
     nonce: number;
   }>({ query: '', nonce: 0 });
+  const [customersSearchPrefill, setCustomersSearchPrefill] = useState<{
+    query: string;
+    nonce: number;
+  }>({ query: '', nonce: 0 });
+  const [quotesSearchPrefill, setQuotesSearchPrefill] = useState<{
+    query: string;
+    nonce: number;
+  }>({ query: '', nonce: 0 });
+  const [ordersSearchPrefill, setOrdersSearchPrefill] = useState<{
+    query: string;
+    scope: 'all' | 'ricambio' | 'accessorio';
+    nonce: number;
+  }>({ query: '', scope: 'all', nonce: 0 });
+  const [appointmentsFocusPrefill, setAppointmentsFocusPrefill] = useState<{
+    date: string;
+    nonce: number;
+  }>({ date: '', nonce: 0 });
+  const [remindersSearchPrefill, setRemindersSearchPrefill] = useState<{
+    query: string;
+    nonce: number;
+  }>({ query: '', nonce: 0 });
   const [ordersLaunchIntent, setOrdersLaunchIntent] = useState<{
     itemType: SparePartItemType | null;
     nonce: number;
   }>({ itemType: null, nonce: 0 });
+  const [navHistory, setNavHistory] = useState<AppNavStep[]>([]);
+  const prevNavStepRef = useRef<AppNavStep>(DASHBOARD_NAV_STEP);
+  const isNavigatingBackRef = useRef(false);
 
   const [saveState, setSaveState] = useState<SaveIndicatorState>('idle');
   const [lastSavedAt, setLastSavedAt] = useState<string | undefined>(undefined);
   const [preAuthTheme, setPreAuthTheme] = useState<AppThemeConfig>(() => normalizeAppTheme());
   const [themeModalOpen, setThemeModalOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem('riparadesk_sidebar_collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [isReservingRepair, setIsReservingRepair] = useState(false);
   const [reserveRepairError, setReserveRepairError] = useState('');
   const reservingLockRef = useRef(false);
   const duplicatingLockRef = useRef(false);
   const lastReservePrefillRef = useRef<Partial<Customer> | undefined>(undefined);
   const lastReserveDevicePrefillRef = useRef<RepairDevicePrefill | undefined>(undefined);
+  const [italianTodayIso, setItalianTodayIso] = useState<string>(() =>
+    getItalianDateInputValue(new Date())
+  );
+  const [startupReminderReady, setStartupReminderReady] = useState(false);
+  const [startupReminderDismissed, setStartupReminderDismissed] = useState(false);
+  const [sessionAckedStagnationKeys, setSessionAckedStagnationKeys] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [snoozedStagnationKeys, setSnoozedStagnationKeys] = useState<Set<string>>(
+    () => new Set()
+  );
+  const stagnationSollecitoInFlightRef = useRef<Set<string>>(new Set());
 
   const [deleteDialog, setDeleteDialog] = useState<{
     title: string;
@@ -191,6 +302,7 @@ function AuthenticatedApp() {
   const deletingRepairIdsRef = useRef<Set<string>>(new Set());
   const repairsRef = useRef<RepairTicket[]>(repairs);
   const selectedRepairIdRef = useRef<string | null>(selectedRepairId);
+  const operatorRef = useRef<Operator | null>(operator);
   const [highlightMissingTrigger, setHighlightMissingTrigger] = useState(0);
   const [isDeletingIncomplete, setIsDeletingIncomplete] = useState(false);
   const [incompleteExitPrompt, setIncompleteExitPrompt] = useState<
@@ -205,7 +317,33 @@ function AuthenticatedApp() {
     selectedRepairIdRef.current = selectedRepairId;
   }, [selectedRepairId]);
 
+  useEffect(() => {
+    operatorRef.current = operator;
+  }, [operator]);
+
   useEffect(() => installGlobalSentenceCaseRule(), []);
+  useEffect(() => installGlobalEnterToNextFieldRule(), []);
+
+  // Track previous navigation steps automatically so the Indietro button always returns to the exact previous step
+  useEffect(() => {
+    const currentStep = normalizeNavStep({
+      section: activeSection,
+      repairsSubTab,
+      selectedRepairId,
+    });
+    const previousStep = prevNavStepRef.current;
+
+    if (isNavigatingBackRef.current) {
+      isNavigatingBackRef.current = false;
+      prevNavStepRef.current = currentStep;
+      return;
+    }
+
+    if (!isSameNavStep(previousStep, currentStep)) {
+      setNavHistory((prev) => pushNavHistory(prev, previousStep, currentStep));
+      prevNavStepRef.current = currentStep;
+    }
+  }, [activeSection, repairsSubTab, selectedRepairId]);
 
   // Automatically return to Dashboard after 5 minutes of inactivity (no data entered / no interaction)
   useEffect(() => {
@@ -273,9 +411,12 @@ function AuthenticatedApp() {
       .getAuthStatus()
       .then((res) => {
         setNeedsSetup(res.needsSetup);
-        setShopTitle(res.shopName || 'RiparaDesk');
+        setShopTitle(res.shopName || 'RiparaSoft');
         if (res.theme) {
           setPreAuthTheme(normalizeAppTheme(res.theme));
+        }
+        if (res.license) {
+          setLicenseStatus(res.license);
         }
       })
       .catch(() => {
@@ -295,7 +436,99 @@ function AuthenticatedApp() {
     root.dataset.accent = activeTheme.accent;
     root.dataset.sidebar = activeTheme.sidebarStyle;
     root.dataset.fontScale = String(activeTheme.fontScale);
+    root.dataset.radius = activeTheme.borderRadius;
+    root.dataset.density = activeTheme.density;
+    root.dataset.elevation = activeTheme.cardElevation;
+    root.dataset.contrast = activeTheme.contrast;
+    root.dataset.reducedMotion = activeTheme.reducedMotion ? 'true' : 'false';
     root.style.fontSize = `${activeTheme.fontScale}%`;
+    root.style.setProperty('--app-font-sans', resolveFontFamilyStack(activeTheme.fontFamily));
+
+    // Custom accent color palette (overrides preset data-accent when provided)
+    const customAccent = activeTheme.customAccentHex
+      ? computeAccentPalette(activeTheme.customAccentHex, activeTheme.mode)
+      : null;
+    if (customAccent) {
+      root.dataset.customAccent = 'true';
+      root.style.setProperty('--app-accent', customAccent.accent);
+      root.style.setProperty('--app-accent-hover', customAccent.accentHover);
+      root.style.setProperty('--app-accent-soft', customAccent.accentSoft);
+      root.style.setProperty('--app-accent-soft-border', customAccent.accentSoftBorder);
+      root.style.setProperty('--app-accent-soft-text', customAccent.accentSoftText);
+    } else {
+      delete root.dataset.customAccent;
+      root.style.removeProperty('--app-accent');
+      root.style.removeProperty('--app-accent-hover');
+      root.style.removeProperty('--app-accent-soft');
+      root.style.removeProperty('--app-accent-soft-border');
+      root.style.removeProperty('--app-accent-soft-text');
+    }
+
+    // Page canvas background
+    if (activeTheme.pageBgHex) {
+      root.dataset.customPageBg = 'true';
+      root.style.setProperty('--app-page-bg', activeTheme.pageBgHex);
+    } else {
+      delete root.dataset.customPageBg;
+      root.style.removeProperty('--app-page-bg');
+    }
+
+    // Surface / card / modal background
+    if (activeTheme.surfaceBgHex) {
+      root.dataset.customSurfaceBg = 'true';
+      root.style.setProperty('--app-surface-bg', activeTheme.surfaceBgHex);
+    } else {
+      delete root.dataset.customSurfaceBg;
+      root.style.removeProperty('--app-surface-bg');
+    }
+
+    // Top header bar background & automatic contrast text
+    const headerPalette = activeTheme.headerBgHex
+      ? computeHeaderPalette(activeTheme.headerBgHex)
+      : null;
+    if (headerPalette) {
+      root.dataset.customHeaderBg = 'true';
+      root.style.setProperty('--app-header-bg', headerPalette.bg);
+      root.style.setProperty('--app-header-text', headerPalette.text);
+      root.style.setProperty('--app-header-muted', headerPalette.muted);
+      root.style.setProperty('--app-header-border', headerPalette.border);
+      root.style.setProperty('--app-header-hover', headerPalette.hoverBg);
+    } else {
+      delete root.dataset.customHeaderBg;
+      root.style.removeProperty('--app-header-bg');
+      root.style.removeProperty('--app-header-text');
+      root.style.removeProperty('--app-header-muted');
+      root.style.removeProperty('--app-header-border');
+      root.style.removeProperty('--app-header-hover');
+    }
+
+    // Primary text color
+    if (activeTheme.textColorHex) {
+      root.dataset.customTextColor = 'true';
+      root.style.setProperty('--app-text-primary', activeTheme.textColorHex);
+    } else {
+      delete root.dataset.customTextColor;
+      root.style.removeProperty('--app-text-primary');
+    }
+
+    // Borders and dividers color
+    if (activeTheme.borderColorHex) {
+      root.dataset.customBorderColor = 'true';
+      root.style.setProperty('--app-border-color', activeTheme.borderColorHex);
+    } else {
+      delete root.dataset.customBorderColor;
+      root.style.removeProperty('--app-border-color');
+    }
+
+    // Focused editable field highlight color
+    const focusBg = activeTheme.focusFieldBgHex || DEFAULT_FOCUS_FIELD_BG_HEX;
+    const focusText = computeContrastText(focusBg);
+    root.style.setProperty('--app-focus-bg', focusBg);
+    root.style.setProperty('--app-focus-text', focusText);
+    root.style.setProperty(
+      '--app-focus-placeholder',
+      focusText === '#FFFFFF' ? '#CBD5E1' : '#64748B'
+    );
   }, [activeTheme]);
 
   const loadWorkspaceData = useCallback(async () => {
@@ -304,14 +537,23 @@ function AuthenticatedApp() {
     setCustomers(snap.customers);
     setSpares(snap.spares);
     setAppointments(snap.appointments);
+    const loadedReminders = snap.reminders || [];
+    const todayIso = getItalianDateInputValue();
+    setReminders(loadedReminders);
+    setUsedPurchases(snap.usedPurchases || []);
     setSettings(snap.settings);
     setOperators(snap.operators);
     setBackupInfo(snap.backupInfo);
     setStations(snap.stations);
     setShopTitle(snap.settings.shopName);
+    if (!hasStartupReminderItems(snap.appointments, loadedReminders, todayIso)) {
+      setStartupReminderDismissed(true);
+    }
+    setStartupReminderReady(true);
   }, []);
 
   const handleAuthenticated = async (authOperator: Operator, authToken: string) => {
+    setSessionNotice('');
     setSessionToken(authToken);
     setToken(authToken);
     setOperator(authOperator);
@@ -326,15 +568,18 @@ function AuthenticatedApp() {
     }
   };
 
-  const handleLogout = () => {
+  const resetSession = useCallback((notice = '') => {
     setSessionToken(null);
     setToken(null);
     setOperator(null);
+    setSessionNotice(notice);
     setWsConnected(false);
     setRepairs([]);
     setCustomers([]);
     setSpares([]);
     setAppointments([]);
+    setReminders([]);
+    setUsedPurchases([]);
     setSettings(null);
     setOperators([]);
     setBackupInfo(null);
@@ -342,14 +587,59 @@ function AuthenticatedApp() {
     setSelectedRepairId(null);
     setActiveSection('dashboard');
     setRepairsSubTab('lista');
+    setNavHistory([]);
+    prevNavStepRef.current = DASHBOARD_NAV_STEP;
+    isNavigatingBackRef.current = false;
     setThemeModalOpen(false);
     setDeleteDialog(null);
     setIncompleteExitPrompt(null);
     incompleteAcceptanceRef.current = null;
+    setStartupReminderReady(false);
+    setStartupReminderDismissed(false);
     deletingRepairIdsRef.current.clear();
     setSaveState('idle');
     setLastSavedAt(undefined);
-  };
+  }, []);
+
+  const handleLogout = useCallback(() => {
+    resetSession('');
+  }, [resetSession]);
+
+  useEffect(() => {
+    return subscribeUnauthorized(() => {
+      resetSession('Sessione scaduta o non più valida. Effettua nuovamente l’accesso.');
+    });
+  }, [resetSession]);
+
+  useEffect(() => {
+    return subscribeLicenseBlocked((blockedStatus) => {
+      resetSession('');
+      if (blockedStatus) {
+        setLicenseStatus(blockedStatus);
+      } else {
+        api
+          .getLicenseStatus(true)
+          .then((fresh) => setLicenseStatus(fresh))
+          .catch(() => {
+            setLicenseStatus((prev) =>
+              prev
+                ? { ...prev, valid: false, reason: 'missing' }
+                : null
+            );
+          });
+      }
+    });
+  }, [resetSession]);
+
+  const handleLicenseStatusChanged = useCallback(
+    (nextStatus: LicenseGateStatus) => {
+      setLicenseStatus(nextStatus);
+      if (!nextStatus.valid) {
+        resetSession('');
+      }
+    },
+    [resetSession]
+  );
 
   // Real-time WebSocket synchronization
   useEffect(() => {
@@ -405,18 +695,46 @@ function AuthenticatedApp() {
           case 'appointment:deleted':
             setAppointments((prev) => prev.filter((a) => a.id !== event.id));
             break;
+          case 'reminder:upserted':
+            if (event.actorId !== localClientId) {
+              setReminders((prev) => upsertById(prev, event.reminder));
+            }
+            break;
+          case 'reminder:deleted':
+            setReminders((prev) => prev.filter((r) => r.id !== event.id));
+            break;
+          case 'usedPurchase:upserted':
+            if (event.actorId !== localClientId) {
+              setUsedPurchases((prev) => upsertById(prev, event.usedPurchase));
+            }
+            break;
+          case 'usedPurchase:deleted':
+            setUsedPurchases((prev) => prev.filter((u) => u.id !== event.id));
+            break;
           case 'settings:updated':
             if (event.actorId !== localClientId) {
               setSettings(event.settings);
               setShopTitle(event.settings.shopName);
             }
             break;
-          case 'operators:updated':
+          case 'operators:updated': {
             setOperators(event.operators);
-            setOperator((prev) => {
-              if (!prev) return prev;
-              const updatedSelf = event.operators.find((o) => o.id === prev.id);
-              return updatedSelf ?? prev;
+            const currentOp = operatorRef.current;
+            if (currentOp && currentOp.id !== 'op_env_admin') {
+              const updatedSelf = event.operators.find((o) => o.id === currentOp.id);
+              if (!updatedSelf || !updatedSelf.active) {
+                resetSession(
+                  'Account operatore disattivato o rimosso. Effettua nuovamente l’accesso.'
+                );
+                break;
+              }
+              setOperator(updatedSelf);
+            }
+            break;
+          }
+          case 'database:restored':
+            void loadWorkspaceData().catch(() => {
+              // ignore transient reload error
             });
             break;
         }
@@ -425,7 +743,7 @@ function AuthenticatedApp() {
     );
 
     return () => disconnect();
-  }, [token]);
+  }, [token, loadWorkspaceData, resetSession]);
 
   const markSavedNow = useCallback(() => {
     setSaveState('saved');
@@ -523,7 +841,7 @@ function AuthenticatedApp() {
       guardIncompleteAcceptance(() => {
         if (nextRepairId !== undefined) {
           setSelectedRepairId(nextRepairId);
-        } else if (nextTab !== 'dettaglio' && nextTab !== 'accetta') {
+        } else if (nextTab !== 'dettaglio' && nextTab !== 'accetta' && nextTab !== 'veloce') {
           setSelectedRepairId(null);
         }
         setRepairsSubTab(nextTab);
@@ -539,13 +857,6 @@ function AuthenticatedApp() {
       });
     },
     [guardIncompleteAcceptance, handleStartNewAcceptance]
-  );
-
-  const handleMultiAcceptance = useCallback(
-    (source: RepairTicket) => {
-      handleRequestNewAcceptance(buildCustomerPrefillFromRepair(source));
-    },
-    [handleRequestNewAcceptance]
   );
 
   const handleDuplicateRepair = useCallback(
@@ -772,12 +1083,72 @@ function AuthenticatedApp() {
   );
 
   const handleDeleteAppointment = (appointment: Appointment) => {
+    const canDeleteGoogleEvent = Boolean(
+      appointment.googleEventId?.trim() && getGoogleCalendarToken()
+    );
     setDeleteDialog({
       title: `Eliminare appuntamento di ${appointment.customerName}?`,
-      description: `L’appuntamento del ${appointment.date} (${appointment.timeSlot}) verrà rimosso.`,
+      description: canDeleteGoogleEvent
+        ? `L’appuntamento del ${appointment.date} (${appointment.timeSlot}) verrà rimosso dall’app e anche dal tuo Google Calendar.`
+        : `L’appuntamento del ${appointment.date} (${appointment.timeSlot}) verrà rimosso.`,
       onConfirm: async () => {
+        if (canDeleteGoogleEvent && appointment.googleEventId) {
+          try {
+            await deleteGoogleCalendarEvent(appointment.googleEventId);
+          } catch {
+            // Non-blocking: local appointment deletion should still succeed if Google event was already removed
+          }
+        }
         await api.deleteAppointment(appointment.id);
         setAppointments((prev) => prev.filter((a) => a.id !== appointment.id));
+      },
+    });
+  };
+
+  const handleSaveReminder = async (reminder: Partial<Reminder>): Promise<Reminder> => {
+    setSaveState('saving');
+    try {
+      const saved = await api.saveReminder(reminder);
+      setReminders((prev) => upsertById(prev, saved));
+      markSavedNow();
+      return saved;
+    } catch (err) {
+      setSaveState('error');
+      throw err;
+    }
+  };
+
+  const handleDeleteReminder = (reminder: Reminder) => {
+    setDeleteDialog({
+      title: `Eliminare promemoria di ${reminder.customerName}?`,
+      description: `Il promemoria del ${reminder.date} («${reminder.activity}») verrà rimosso.`,
+      onConfirm: async () => {
+        await api.deleteReminder(reminder.id);
+        setReminders((prev) => prev.filter((r) => r.id !== reminder.id));
+      },
+    });
+  };
+
+  const handleSaveUsedPurchase = async (purchase: Partial<UsedPurchase>) => {
+    setSaveState('saving');
+    try {
+      const saved = await api.saveUsedPurchase(purchase);
+      setUsedPurchases((prev) => upsertById(prev, saved));
+      markSavedNow();
+      return saved;
+    } catch (err) {
+      setSaveState('error');
+      throw err;
+    }
+  };
+
+  const handleDeleteUsedPurchase = (purchase: UsedPurchase) => {
+    setDeleteDialog({
+      title: `Eliminare acquisto di ${purchase.brand} ${purchase.model}?`,
+      description: `La registrazione dell'acquisto da ${purchase.sellerLastName} ${purchase.sellerFirstName} (IMEI/Seriale: ${purchase.imeiOrSerial}) verrà rimossa.`,
+      onConfirm: async () => {
+        await api.deleteUsedPurchase(purchase.id);
+        setUsedPurchases((prev) => prev.filter((u) => u.id !== purchase.id));
       },
     });
   };
@@ -806,6 +1177,69 @@ function AuthenticatedApp() {
     }
   };
 
+  const handleToggleQuickTheme = useCallback(() => {
+    const nextMode = activeTheme.mode === 'scuro' ? 'chiaro' : 'scuro';
+    const nextTheme = normalizeAppTheme({ ...activeTheme, mode: nextMode });
+    if (!settings) {
+      setPreAuthTheme(nextTheme);
+      return;
+    }
+    const nextSettings: ShopSettings = {
+      ...settings,
+      theme: nextTheme,
+    };
+    setSettings(nextSettings);
+    void handleSaveSettings(nextSettings).catch(() => {
+      // error state handled inside handleSaveSettings
+    });
+  }, [activeTheme, settings]);
+
+  const handleSaveElementColorOverrides = useCallback(
+    async (nextOverrides: Record<string, ElementColorOverride>) => {
+      if (!settings) return;
+      const nextTheme = normalizeAppTheme({
+        ...activeTheme,
+        elementOverrides: nextOverrides,
+      });
+      const nextSettings: ShopSettings = {
+        ...settings,
+        theme: nextTheme,
+      };
+      setSettings(nextSettings);
+      await handleSaveSettings(nextSettings);
+    },
+    [activeTheme, settings]
+  );
+
+  const handleSaveRepairsListTextSizes = useCallback(
+    async (nextSizes: Record<string, number>) => {
+      if (!settings) return;
+      const nextTheme = normalizeAppTheme({
+        ...activeTheme,
+        repairsListTextSizes: nextSizes,
+      });
+      const nextSettings: ShopSettings = {
+        ...settings,
+        theme: nextTheme,
+      };
+      setSettings(nextSettings);
+      await handleSaveSettings(nextSettings);
+    },
+    [activeTheme, settings]
+  );
+
+  const handleToggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('riparadesk_sidebar_collapsed', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
   const handleRunBackupNow = useCallback(
     async (payload: {
       scope: AutoBackupScope;
@@ -823,7 +1257,7 @@ function AuthenticatedApp() {
         throw err;
       }
     },
-    []
+    [markSavedNow]
   );
 
   const handleCreateOperator = async (payload: {
@@ -867,51 +1301,354 @@ function AuthenticatedApp() {
     const accessoriesToOrder = spares.filter(
       (s) => isAccessoryOrder(s) && s.status === 'da_ordinare'
     ).length;
+    const orderCounts = getOrdersSidebarCounts(spares);
     return {
       activeRepairs: repairs.filter((r) => r.statusId !== 'consegnato').length,
       sparesToOrder,
       accessoriesToOrder,
       totalOrdersToPlace: sparesToOrder + accessoriesToOrder,
+      ordersToOrder: orderCounts.daOrdinare,
+      ordersOrdered: orderCounts.ordinati,
+      ordersArrived: orderCounts.arrivati,
       upcomingAppointments: appointments.filter(
         (a) => a.status !== 'annullato' && a.status !== 'completato'
       ).length,
+      pendingReminders: reminders.filter((r) => r.status !== 'completato').length,
+      usedPurchases: usedPurchases.length,
     };
-  }, [repairs, spares, appointments]);
+  }, [repairs, spares, appointments, reminders, usedPurchases]);
 
-  const breadcrumbs = useMemo<TopBarBreadcrumbItem[]>(() => {
-    if (activeSection === 'dashboard') {
-      return [{ label: 'Dashboard' }];
-    }
-    if (activeSection === 'riparazioni') {
-      const labels: Record<RepairsSubTab, string> = {
-        accetta: 'Accetta riparazione',
-        lista: 'Lista riparazioni',
-        ricambi: 'Ricambi da ordinare',
-        clienti: 'Rubrica clienti',
-        impostazioni: 'Impostazioni',
-        dettaglio: 'Scheda riparazione',
+  const backTargetStep = useMemo(() => {
+    const currentStep: AppNavStep = {
+      section: activeSection,
+      repairsSubTab,
+      selectedRepairId,
+    };
+    const validIds = new Set(repairs.map((r) => r.id));
+    return resolvePreviousNavStep(navHistory, currentStep, validIds).target;
+  }, [navHistory, activeSection, repairsSubTab, selectedRepairId, repairs]);
+
+  const backTargetLabel = useMemo(
+    () => (backTargetStep ? formatNavStepLabel(backTargetStep) : ''),
+    [backTargetStep]
+  );
+
+  const handleGoBack = useCallback(() => {
+    guardIncompleteAcceptance(() => {
+      const currentStep: AppNavStep = {
+        section: activeSection,
+        repairsSubTab,
+        selectedRepairId,
       };
-      return [
-        {
-          label: 'Riparazioni',
-          onClick: () => {
-            guardIncompleteAcceptance(() => {
-              setSelectedRepairId(null);
-              setRepairsSubTab('lista');
+      const validIds = new Set(repairsRef.current.map((r) => r.id));
+      const { target, nextHistory } = resolvePreviousNavStep(navHistory, currentStep, validIds);
+      if (!target) return;
+      isNavigatingBackRef.current = true;
+      setNavHistory(nextHistory);
+      setUrgentOnlyFilter(false);
+      setSelectedRepairId(target.selectedRepairId);
+      setRepairsSubTab(target.repairsSubTab);
+      setActiveSection(target.section);
+    });
+  }, [guardIncompleteAcceptance, activeSection, repairsSubTab, selectedRepairId, navHistory]);
+
+  const handleNavigateTargetSection = useCallback(
+    (section: DashboardTargetSection) => {
+      guardIncompleteAcceptance(() => {
+        if (section === 'ordini_laboratorio') {
+          setOrdersLaunchIntent({ itemType: null, nonce: 0 });
+          setOrdersSearchPrefill((prev) => ({ query: '', scope: 'ricambio', nonce: prev.nonce + 1 }));
+          setActiveSection('ordini');
+          return;
+        }
+        if (section === 'ordini_banco') {
+          setOrdersLaunchIntent({ itemType: null, nonce: 0 });
+          setOrdersSearchPrefill((prev) => ({ query: '', scope: 'accessorio', nonce: prev.nonce + 1 }));
+          setActiveSection('ordini');
+          return;
+        }
+        if (section === 'ordini') {
+          setOrdersSearchPrefill((prev) => ({ query: '', scope: 'all', nonce: prev.nonce + 1 }));
+          setOrdersLaunchIntent({ itemType: null, nonce: 0 });
+        }
+        if (section === 'preventivi') {
+          setQuotesSearchPrefill({ query: '', nonce: 0 });
+        }
+        if (section === 'appuntamenti') {
+          setAppointmentsFocusPrefill({ date: '', nonce: 0 });
+          triggerAutoReconnectIfNeeded();
+        }
+        if (section === 'promemoria') {
+          setRemindersSearchPrefill({ query: '', nonce: 0 });
+        }
+        if (section === 'usato_valutazione') {
+          setUsedSubTabIntent((prev) => ({ tab: 'valutazione', nonce: prev.nonce + 1 }));
+          setActiveSection('usato');
+          return;
+        }
+        if (section === 'usato_acquisto') {
+          setUsedSubTabIntent((prev) => ({ tab: 'acquisto', nonce: prev.nonce + 1 }));
+          setActiveSection('usato');
+          return;
+        }
+        if (section === 'usato') {
+          setUsedSubTabIntent((prev) => ({ tab: 'valutazione', nonce: prev.nonce + 1 }));
+          setActiveSection('usato');
+          return;
+        }
+        setActiveSection(section);
+        if (section === 'riparazioni') {
+          setSelectedRepairId(null);
+          setRepairsSubTab('lista');
+          setRepairsSearchPrefill((prev) => ({ query: '', nonce: prev.nonce + 1 }));
+        }
+      });
+    },
+    [guardIncompleteAcceptance]
+  );
+
+  const handleSelectSidebarItem = useCallback(
+    (item: SidebarNavItemId) => {
+      if (item === 'dashboard') {
+        guardIncompleteAcceptance(() => {
+          setSelectedRepairId(null);
+          setActiveSection('dashboard');
+        });
+        return;
+      }
+      handleNavigateTargetSection(item);
+    },
+    [guardIncompleteAcceptance, handleNavigateTargetSection]
+  );
+
+  const handleSelectGlobalSearchResult = useCallback(
+    (result: UniversalSearchResult) => {
+      guardIncompleteAcceptance(() => {
+        switch (result.category) {
+          case 'riparazioni':
+            setRepairsSearchPrefill((prev) => ({
+              query: result.targetQuery,
+              nonce: prev.nonce + 1,
+            }));
+            setSelectedRepairId(null);
+            setUrgentOnlyFilter(false);
+            setRepairsSubTab('lista');
+            setActiveSection('riparazioni');
+            break;
+          case 'clienti':
+            setCustomersSearchPrefill((prev) => ({
+              query: result.targetQuery,
+              nonce: prev.nonce + 1,
+            }));
+            setSelectedRepairId(null);
+            setUrgentOnlyFilter(false);
+            setRepairsSubTab('clienti');
+            setActiveSection('riparazioni');
+            break;
+          case 'preventivi':
+            setQuotesSearchPrefill((prev) => ({
+              query: result.targetQuery,
+              nonce: prev.nonce + 1,
+            }));
+            setActiveSection('preventivi');
+            break;
+          case 'ordini_laboratorio':
+            setOrdersLaunchIntent({ itemType: null, nonce: 0 });
+            setOrdersSearchPrefill((prev) => ({
+              query: result.targetQuery,
+              scope: 'ricambio',
+              nonce: prev.nonce + 1,
+            }));
+            setActiveSection('ordini');
+            break;
+          case 'ordini_banco':
+            setOrdersLaunchIntent({ itemType: null, nonce: 0 });
+            setOrdersSearchPrefill((prev) => ({
+              query: result.targetQuery,
+              scope: 'accessorio',
+              nonce: prev.nonce + 1,
+            }));
+            setActiveSection('ordini');
+            break;
+          case 'appuntamenti':
+            setAppointmentsFocusPrefill((prev) => ({
+              date: result.targetDate || '',
+              nonce: prev.nonce + 1,
+            }));
+            triggerAutoReconnectIfNeeded();
+            setActiveSection('appuntamenti');
+            break;
+          case 'promemoria':
+            setRemindersSearchPrefill((prev) => ({
+              query: result.targetQuery,
+              nonce: prev.nonce + 1,
+            }));
+            setActiveSection('promemoria');
+            break;
+        }
+      });
+    },
+    [guardIncompleteAcceptance]
+  );
+
+  const handleSearchRepairsInList = useCallback(
+    (query: string) => {
+      guardIncompleteAcceptance(() => {
+        setRepairsSearchPrefill((prev) => ({ query, nonce: prev.nonce + 1 }));
+        setSelectedRepairId(null);
+        setRepairsSubTab('lista');
+        setActiveSection('riparazioni');
+      });
+    },
+    [guardIncompleteAcceptance]
+  );
+
+  // Initialize Firebase Google Calendar listener early so persisted Google email is ready before opening Appuntamenti
+  useEffect(() => {
+    ensureGoogleCalendarAuthInitialized();
+  }, []);
+
+  // Keep Europe/Rome calendar day live so midnight rollovers immediately trigger stagnation reminders
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const nextIso = getItalianDateInputValue(new Date());
+      setItalianTodayIso((prev) => (prev === nextIso ? prev : nextIso));
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const stagnantRepairEntries = useMemo(() => {
+    if (!operator || !token || !settings || bootLoading) return [];
+    return evaluateStagnantRepairs(repairs, settings.statuses, italianTodayIso);
+  }, [operator, token, settings, bootLoading, repairs, italianTodayIso]);
+
+  // Auto-enable Sollecito (urgent: true) when a repair has remained in the same status for 5+ days
+  useEffect(() => {
+    if (!operator || !token || !settings || bootLoading) return;
+    const toAutoSollecito = stagnantRepairEntries.filter((entry) => {
+      if (!entry.shouldAutoEnableSollecito) return false;
+      const inflightKey = `${entry.repairId}:${entry.episodeKey}`;
+      return !stagnationSollecitoInFlightRef.current.has(inflightKey);
+    });
+    if (toAutoSollecito.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      for (const entry of toAutoSollecito) {
+        if (cancelled) break;
+        const inflightKey = `${entry.repairId}:${entry.episodeKey}`;
+        stagnationSollecitoInFlightRef.current.add(inflightKey);
+        try {
+          await handleSaveRepair({
+            ...entry.repair,
+            urgent: true,
+            stagnationSollecitoKey: entry.episodeKey,
+          });
+        } catch {
+          stagnationSollecitoInFlightRef.current.delete(inflightKey);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [operator, token, settings, bootLoading, stagnantRepairEntries, handleSaveRepair]);
+
+  const visibleStagnantPopupEntries = useMemo(() => {
+    return stagnantRepairEntries.filter((entry) => {
+      if (!entry.shouldShowReminderPopup || !entry.reminderKey) return false;
+      const key = `${entry.repairId}:${entry.reminderKey}`;
+      return !sessionAckedStagnationKeys.has(key) && !snoozedStagnationKeys.has(key);
+    });
+  }, [stagnantRepairEntries, sessionAckedStagnationKeys, snoozedStagnationKeys]);
+
+  const handleAcknowledgeStagnantEntries = useCallback(
+    (entriesToAck: StagnantRepairEntry[]) => {
+      if (entriesToAck.length === 0) return;
+      setSessionAckedStagnationKeys((prev) => {
+        const next = new Set(prev);
+        for (const e of entriesToAck) {
+          if (e.reminderKey) next.add(`${e.repairId}:${e.reminderKey}`);
+        }
+        return next;
+      });
+      void (async () => {
+        for (const entry of entriesToAck) {
+          if (!entry.reminderKey) continue;
+          const inflightKey = `${entry.repairId}:${entry.episodeKey}`;
+          const ensureSollecito =
+            entry.shouldAutoEnableSollecito ||
+            stagnationSollecitoInFlightRef.current.has(inflightKey);
+          try {
+            await handleSaveRepair({
+              ...entry.repair,
+              ...(ensureSollecito
+                ? { urgent: true, stagnationSollecitoKey: entry.episodeKey }
+                : {}),
+              stagnationReminderAckKey: entry.reminderKey,
             });
-          },
-        },
-        { label: labels[repairsSubTab] },
-      ];
-    }
-    if (activeSection === 'preventivi') {
-      return [{ label: 'Preventivi' }];
-    }
-    if (activeSection === 'ordini') {
-      return [{ label: 'Ordini ricambi e accessori' }];
-    }
-    return [{ label: 'Appuntamenti' }];
-  }, [activeSection, repairsSubTab, guardIncompleteAcceptance]);
+          } catch {
+            // Keep locally acknowledged for this session even if save fails transiently
+          }
+        }
+      })();
+    },
+    [handleSaveRepair]
+  );
+
+  const handleOpenRepairFromStagnant = useCallback(
+    (entry: StagnantRepairEntry) => {
+      const targetKey = entry.reminderKey ? `${entry.repairId}:${entry.reminderKey}` : '';
+      if (targetKey) {
+        setSessionAckedStagnationKeys((prev) => {
+          const next = new Set(prev);
+          next.add(targetKey);
+          return next;
+        });
+      }
+      setSnoozedStagnationKeys((prev) => {
+        const next = new Set(prev);
+        for (const other of visibleStagnantPopupEntries) {
+          if (other.reminderKey) next.add(`${other.repairId}:${other.reminderKey}`);
+        }
+        return next;
+      });
+      if (entry.reminderKey) {
+        const inflightKey = `${entry.repairId}:${entry.episodeKey}`;
+        const ensureSollecito =
+          entry.shouldAutoEnableSollecito ||
+          stagnationSollecitoInFlightRef.current.has(inflightKey);
+        void handleSaveRepair({
+          ...entry.repair,
+          ...(ensureSollecito
+            ? { urgent: true, stagnationSollecitoKey: entry.episodeKey }
+            : {}),
+          stagnationReminderAckKey: entry.reminderKey,
+        }).catch(() => {});
+      }
+      guardIncompleteAcceptance(() => {
+        setSelectedRepairId(entry.repairId);
+        setRepairsSubTab(entry.repair.quickRepair ? 'veloce' : 'dettaglio');
+        setActiveSection('riparazioni');
+      });
+    },
+    [visibleStagnantPopupEntries, handleSaveRepair, guardIncompleteAcceptance]
+  );
+
+  const handleQuickStatusChangeFromStagnant = useCallback(
+    async (entry: StagnantRepairEntry, nextStatus: { id: string; label: string }) => {
+      if (!settings || !operator) return;
+      const updated = buildStatusChangeRepairUpdate(
+        entry.repair,
+        nextStatus,
+        settings.statuses,
+        operator.displayName
+      );
+      await handleSaveRepair(updated);
+    },
+    [settings, operator, handleSaveRepair]
+  );
 
   if (bootLoading) {
     return (
@@ -921,28 +1658,70 @@ function AuthenticatedApp() {
     );
   }
 
+  if (licenseStatus && !licenseStatus.valid) {
+    return (
+      <LicenseActivationScreen
+        shopName={shopTitle}
+        licenseStatus={licenseStatus}
+        onActivated={(nextStatus) => {
+          setLicenseStatus(nextStatus);
+          api
+            .getAuthStatus()
+            .then((res) => {
+              setNeedsSetup(res.needsSetup);
+              setShopTitle(res.shopName || 'RiparaSoft');
+            })
+            .catch(() => {
+              // keep existing pre-auth state
+            });
+        }}
+      />
+    );
+  }
+
   if (!operator || !token || !settings) {
     return (
       <AuthScreen
         needsSetup={needsSetup}
         shopName={shopTitle}
+        sessionNotice={sessionNotice}
         onAuthenticated={handleAuthenticated}
       />
     );
   }
 
+  const activeSidebarItem: SidebarNavItemId = activeSection;
+  const hasActiveStartupReminderItems = hasStartupReminderItems(
+    appointments,
+    reminders,
+    italianTodayIso
+  );
+  const startupReminderOpen =
+    startupReminderReady &&
+    !startupReminderDismissed &&
+    hasActiveStartupReminderItems &&
+    !themeModalOpen &&
+    !deleteDialog &&
+    !incompleteExitPrompt;
+
   return (
-    <div className="flex min-h-screen flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors">
-      <TopBar
+    <PresetSuggestionPromptProvider settings={settings} onSaveSettings={handleSaveSettings}>
+      <div
+        data-app-shell="true"
+        className="flex min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors"
+      >
+      <AppSidebar
         shopName={settings.shopName}
         shopLogo={settings.shopLogo}
-        breadcrumbs={breadcrumbs}
-        onGoDashboard={() => {
-          guardIncompleteAcceptance(() => {
-            setSelectedRepairId(null);
-            setActiveSection('dashboard');
-          });
-        }}
+        activeItem={activeSidebarItem}
+        counts={sidebarCounts}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={handleToggleSidebarCollapsed}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
+        onSelectItem={handleSelectSidebarItem}
+        themeMode={activeTheme.mode}
+        onToggleQuickTheme={handleToggleQuickTheme}
         operator={operator}
         onLogout={() => {
           guardIncompleteAcceptance(() => {
@@ -954,13 +1733,9 @@ function AuthenticatedApp() {
         saveState={saveState}
         lastSavedAt={lastSavedAt}
         onOpenThemeSettings={() => setThemeModalOpen(true)}
-        onOpenAcceptRepair={() => {
-          setUrgentOnlyFilter(false);
-          handleRequestNewAcceptance();
-        }}
-        isAcceptRepairActive={activeSection === 'riparazioni' && repairsSubTab === 'accetta'}
         onOpenCustomers={() => {
           guardIncompleteAcceptance(() => {
+            setCustomersSearchPrefill({ query: '', nonce: 0 });
             setSelectedRepairId(null);
             setUrgentOnlyFilter(false);
             setActiveSection('riparazioni');
@@ -970,46 +1745,53 @@ function AuthenticatedApp() {
         isCustomersActive={activeSection === 'riparazioni' && repairsSubTab === 'clienti'}
       />
 
-      <main className="w-full flex-1 px-4 py-4 sm:px-6 sm:py-5 lg:px-8">
+      <div className="flex min-w-0 flex-1 flex-col">
+        <TopBar
+          shopName={settings.shopName}
+          shopLogo={settings.shopLogo}
+          onGoDashboard={() => handleSelectSidebarItem('dashboard')}
+          onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+          themeMode={activeTheme.mode}
+          onToggleQuickTheme={handleToggleQuickTheme}
+        />
+
+        <DesktopUpdateBanner />
+
+        <main className="w-full flex-1 px-3 py-3 sm:px-4 sm:py-3.5 lg:px-5">
           {activeSection === 'dashboard' && (
             <DashboardView
               shopName={settings.shopName}
               operatorName={operator.displayName}
               counts={sidebarCounts}
+              usedValuationLinksCount={
+                Array.isArray(settings.usedValuationLinks)
+                  ? settings.usedValuationLinks.length
+                  : 3
+              }
               repairs={repairs}
+              customers={customers}
+              spares={spares}
+              appointments={appointments}
+              reminders={reminders}
               statuses={settings.statuses}
-              onNavigate={(section) => {
-                if (section === 'ordini_laboratorio') {
-                  setOrdersLaunchIntent((prev) => ({ itemType: 'ricambio', nonce: prev.nonce + 1 }));
-                  setActiveSection('ordini');
-                  return;
-                }
-                if (section === 'ordini_banco') {
-                  setOrdersLaunchIntent((prev) => ({ itemType: 'accessorio', nonce: prev.nonce + 1 }));
-                  setActiveSection('ordini');
-                  return;
-                }
-                if (section === 'ordini') {
-                  setOrdersLaunchIntent((prev) => ({ itemType: null, nonce: prev.nonce + 1 }));
-                }
-                setActiveSection(section);
-                if (section === 'riparazioni') {
-                  setSelectedRepairId(null);
-                  setRepairsSubTab('lista');
-                  setRepairsSearchPrefill((prev) => ({ query: '', nonce: prev.nonce + 1 }));
-                }
-              }}
+              customerFields={settings.customerFields}
+              onNavigate={handleNavigateTargetSection}
               onOpenRepair={(repairId) => {
+                const target = repairs.find((r) => r.id === repairId);
                 setSelectedRepairId(repairId);
-                setRepairsSubTab('dettaglio');
+                setRepairsSubTab(target?.quickRepair ? 'veloce' : 'dettaglio');
                 setActiveSection('riparazioni');
               }}
-              onSearchRepairsInList={(query) => {
-                setRepairsSearchPrefill((prev) => ({ query, nonce: prev.nonce + 1 }));
-                setSelectedRepairId(null);
-                setRepairsSubTab('lista');
+              onStartNewAcceptance={() => {
                 setActiveSection('riparazioni');
+                void handleRequestNewAcceptance();
               }}
+              onStartQuickRepair={() => {
+                setActiveSection('riparazioni');
+                handleSelectRepairsSubTab('veloce', null);
+              }}
+              onSelectSearchResult={handleSelectGlobalSearchResult}
+              onSearchRepairsInList={handleSearchRepairsInList}
             />
           )}
 
@@ -1029,7 +1811,6 @@ function AuthenticatedApp() {
               onSaveRepair={handleSaveRepair}
               onDeleteRepair={handleDeleteRepair}
               onDuplicateRepair={handleDuplicateRepair}
-              onMultiAcceptance={handleMultiAcceptance}
               onSaveCustomer={handleSaveCustomer}
               onDeleteCustomer={handleDeleteCustomer}
               onClearAllCustomers={handleClearAllCustomers}
@@ -1040,11 +1821,15 @@ function AuthenticatedApp() {
               highlightMissingTrigger={highlightMissingTrigger}
               externalSearchQuery={repairsSearchPrefill.query}
               externalSearchNonce={repairsSearchPrefill.nonce}
+              externalCustomerSearchQuery={customersSearchPrefill.query}
+              externalCustomerSearchNonce={customersSearchPrefill.nonce}
               urgentOnlyFilter={urgentOnlyFilter}
               onClearUrgentOnlyFilter={() => setUrgentOnlyFilter(false)}
               operatorName={operator.displayName}
               operators={operators}
               currentOperator={operator}
+              onGoBack={handleGoBack}
+              backTargetLabel={backTargetLabel}
               onSaveStateChange={(state, time) => {
                 setSaveState(state);
                 if (time) setLastSavedAt(time);
@@ -1059,8 +1844,13 @@ function AuthenticatedApp() {
               onSaveSettings={handleSaveSettings}
               onSaveSpare={handleSaveSpare}
               onDeleteSpare={handleDeleteSpare}
+              externalSearchQuery={quotesSearchPrefill.query}
+              externalSearchNonce={quotesSearchPrefill.nonce}
+              onGoBack={handleGoBack}
+              backTargetLabel={backTargetLabel}
               onOpenOrders={() => {
-                setOrdersLaunchIntent((prev) => ({ itemType: null, nonce: prev.nonce + 1 }));
+                setOrdersLaunchIntent({ itemType: null, nonce: 0 });
+                setOrdersSearchPrefill((prev) => ({ query: '', scope: 'ricambio', nonce: prev.nonce + 1 }));
                 setActiveSection('ordini');
               }}
             />
@@ -1075,6 +1865,8 @@ function AuthenticatedApp() {
               shopName={settings.shopName}
               onSaveSpare={handleSaveSpare}
               onDeleteSpare={handleDeleteSpare}
+              onGoBack={handleGoBack}
+              backTargetLabel={backTargetLabel}
               onOpenRepair={(repairId) => {
                 setSelectedRepairId(repairId);
                 setRepairsSubTab('dettaglio');
@@ -1083,6 +1875,9 @@ function AuthenticatedApp() {
               onOpenPreventivi={() => setActiveSection('preventivi')}
               initialNewOrderType={ordersLaunchIntent.itemType}
               initialActionNonce={ordersLaunchIntent.nonce}
+              externalSearchQuery={ordersSearchPrefill.query}
+              externalSearchScope={ordersSearchPrefill.scope}
+              externalSearchNonce={ordersSearchPrefill.nonce}
             />
           )}
 
@@ -1095,6 +1890,10 @@ function AuthenticatedApp() {
               onSaveAppointment={handleSaveAppointment}
               onDeleteAppointment={handleDeleteAppointment}
               onAcceptRepairFromAppointment={handleAcceptRepairFromAppointment}
+              externalSelectedDate={appointmentsFocusPrefill.date}
+              externalFocusNonce={appointmentsFocusPrefill.nonce}
+              onGoBack={handleGoBack}
+              backTargetLabel={backTargetLabel}
               onOpenRepair={(repairId) => {
                 setSelectedRepairId(repairId);
                 setRepairsSubTab('dettaglio');
@@ -1102,11 +1901,41 @@ function AuthenticatedApp() {
               }}
             />
           )}
-      </main>
+
+          {activeSection === 'promemoria' && (
+            <RemindersView
+              reminders={reminders}
+              customers={customers}
+              onSaveReminder={handleSaveReminder}
+              onDeleteReminder={handleDeleteReminder}
+              externalSearchQuery={remindersSearchPrefill.query}
+              externalSearchNonce={remindersSearchPrefill.nonce}
+              onGoBack={handleGoBack}
+              backTargetLabel={backTargetLabel}
+            />
+          )}
+
+          {activeSection === 'usato' && (
+            <UsedDevicesView
+              usedPurchases={usedPurchases}
+              customers={customers}
+              settings={settings}
+              initialSubTab={usedSubTabIntent.tab}
+              initialSubTabNonce={usedSubTabIntent.nonce}
+              onSaveUsedPurchase={handleSaveUsedPurchase}
+              onDeleteUsedPurchase={handleDeleteUsedPurchase}
+              onSaveSettings={handleSaveSettings}
+              onGoBack={handleGoBack}
+              backTargetLabel={backTargetLabel}
+            />
+          )}
+        </main>
+      </div>
 
       <AppSettingsModal
         open={themeModalOpen}
         settings={settings}
+        repairs={repairs}
         backupInfo={backupInfo}
         operators={operators}
         currentOperator={operator}
@@ -1120,7 +1949,10 @@ function AuthenticatedApp() {
           setSettings(nextSettings);
           setShopTitle(nextSettings.shopName);
         }}
+        onDatabaseRestored={loadWorkspaceData}
         onDeleteOperator={handleDeleteOperator}
+        licenseStatus={licenseStatus}
+        onLicenseStatusChanged={handleLicenseStatusChanged}
         onClose={() => setThemeModalOpen(false)}
       />
 
@@ -1157,6 +1989,57 @@ function AuthenticatedApp() {
           void handleDeleteIncompleteAcceptance();
         }}
       />
-    </div>
+
+      <StartupReminderModal
+        open={startupReminderOpen}
+        todayIso={italianTodayIso}
+        appointments={appointments}
+        reminders={reminders}
+        onClose={() => setStartupReminderDismissed(true)}
+        onOpenAppointments={() => {
+          setStartupReminderDismissed(true);
+          setAppointmentsFocusPrefill((prev) => ({
+            date: italianTodayIso,
+            nonce: prev.nonce + 1,
+          }));
+          setActiveSection('appuntamenti');
+        }}
+        onOpenReminders={() => {
+          setStartupReminderDismissed(true);
+          setRemindersSearchPrefill((prev) => ({
+            query: '',
+            nonce: prev.nonce + 1,
+          }));
+          setActiveSection('promemoria');
+        }}
+        onSaveAppointment={handleSaveAppointment}
+        onSaveReminder={handleSaveReminder}
+      />
+
+      <StagnantRepairsReminderModal
+        open={
+          visibleStagnantPopupEntries.length > 0 &&
+          !startupReminderOpen &&
+          !themeModalOpen &&
+          !deleteDialog &&
+          !incompleteExitPrompt
+        }
+        entries={visibleStagnantPopupEntries}
+        statuses={settings.statuses}
+        onAcknowledgeAll={handleAcknowledgeStagnantEntries}
+        onOpenRepair={handleOpenRepairFromStagnant}
+        onChangeStatus={handleQuickStatusChangeFromStagnant}
+      />
+      <BlockedCharacterToast />
+      <ElementColorInspector
+        overrides={activeTheme.elementOverrides || {}}
+        onSaveOverrides={handleSaveElementColorOverrides}
+      />
+      <RepairsListTextSizeInspector
+        sizes={activeTheme.repairsListTextSizes || {}}
+        onSaveSizes={handleSaveRepairsListTextSizes}
+      />
+      </div>
+    </PresetSuggestionPromptProvider>
   );
 }

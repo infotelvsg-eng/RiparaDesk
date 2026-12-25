@@ -1,23 +1,41 @@
 import type {
+  AppMaintenanceActionResult,
+  AppMaintenanceStatus,
   Appointment,
   AppThemeConfig,
   AutoBackupRecord,
   AutoBackupScope,
   BackupInfo,
+  BackupInspectResult,
+  BackupRestoreResult,
+  BrowseFoldersResult,
   ConnectedStation,
   Customer,
   DevicePhoto,
+  DirectPrintReceiptResponse,
+  LicenseGateStatus,
+  LicensePlan,
+  LicenseRecord,
+  LicenseStatus,
   Operator,
   OperatorRole,
+  PrintProfileConfig,
+  PrintProfileKey,
+  Reminder,
   RepairAttachment,
   RepairTicket,
   ShopSettings,
   SparePart,
   StatusConfig,
+  SystemPrintersResponse,
+  UsedPurchase,
+  UsedPurchaseDocumentAttachment,
   WSServerEvent,
 } from '../../shared/types';
 
 let memoryToken: string | null = null;
+const unauthorizedListeners = new Set<() => void>();
+const licenseBlockedListeners = new Set<(status?: LicenseGateStatus) => void>();
 const CLIENT_ID = typeof crypto !== 'undefined' && crypto.randomUUID
   ? crypto.randomUUID()
   : `ws_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -34,22 +52,104 @@ export function getSessionToken(): string | null {
   return memoryToken;
 }
 
-async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
-  const headers = new Headers(options.headers);
-  headers.set('Content-Type', 'application/json');
+export function subscribeUnauthorized(listener: () => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+export function subscribeLicenseBlocked(listener: (status?: LicenseGateStatus) => void): () => void {
+  licenseBlockedListeners.add(listener);
+  return () => {
+    licenseBlockedListeners.delete(listener);
+  };
+}
+
+function notifyUnauthorized() {
+  for (const listener of unauthorizedListeners) {
+    try {
+      listener();
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+function notifyLicenseBlocked(status?: LicenseGateStatus) {
+  for (const listener of licenseBlockedListeners) {
+    try {
+      listener(status);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+const DEFAULT_API_TIMEOUT_MS = 30_000;
+
+interface ApiFetchOptions extends RequestInit {
+  overrideToken?: string;
+}
+
+async function apiFetch<T>(url: string, options: ApiFetchOptions = {}): Promise<T> {
+  const { overrideToken, ...requestInit } = options;
+  const headers = new Headers(requestInit.headers);
+  if (!(requestInit.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
   headers.set('X-Client-Id', CLIENT_ID);
-  if (memoryToken) {
-    headers.set('Authorization', `Bearer ${memoryToken}`);
+  const activeToken = overrideToken ?? memoryToken;
+  const hadToken = Boolean(activeToken);
+  if (activeToken) {
+    headers.set('Authorization', `Bearer ${activeToken}`);
   }
 
-  const res = await fetch(url, { ...options, headers });
+  let controller: AbortController | null = null;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  if (!requestInit.signal && typeof AbortController !== 'undefined') {
+    controller = new AbortController();
+    timeoutId = setTimeout(() => controller?.abort(), DEFAULT_API_TIMEOUT_MS);
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...requestInit,
+      headers,
+      signal: requestInit.signal ?? controller?.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Richiesta scaduta: verifica la connessione al server e riprova.');
+    }
+    throw new Error('Impossibile contattare il server. Verifica la connessione di rete.');
+  } finally {
+    if (timeoutId !== null) clearTimeout(timeoutId);
+  }
+
   if (!res.ok) {
     let message = `Errore HTTP ${res.status}`;
+    let errBody: Record<string, unknown> | null = null;
     try {
-      const errBody = await res.json();
-      if (errBody?.error) message = errBody.error;
+      errBody = (await res.json()) as Record<string, unknown>;
+      if (typeof errBody?.error === 'string' && errBody.error) {
+        message = errBody.error;
+      } else if (typeof errBody?.message === 'string' && errBody.message) {
+        message = errBody.message;
+      }
     } catch {
       // ignore json parse failure
+    }
+    if (res.status === 403 && errBody?.code === 'LICENSE_REQUIRED') {
+      notifyLicenseBlocked(errBody.licenseStatus as LicenseGateStatus | undefined);
+    }
+    const isPasswordCheckRoute =
+      url.startsWith('/api/auth/login') ||
+      url.startsWith('/api/auth/verify-admin-password') ||
+      url.startsWith('/api/licenses/vendor-auth');
+    if (res.status === 401 && hadToken && !overrideToken && !isPasswordCheckRoute) {
+      notifyUnauthorized();
     }
     throw new Error(message);
   }
@@ -60,6 +160,7 @@ export interface AuthStatusResponse {
   needsSetup: boolean;
   shopName: string;
   theme?: AppThemeConfig;
+  license?: LicenseGateStatus;
 }
 
 export interface AuthSuccessResponse {
@@ -79,6 +180,8 @@ export interface BootstrapResponse {
   customers: Customer[];
   spares: SparePart[];
   appointments: Appointment[];
+  reminders?: Reminder[];
+  usedPurchases?: UsedPurchase[];
   settings: ShopSettings;
   operators: Operator[];
   nasInfo: NasInfo;
@@ -131,6 +234,45 @@ export const api = {
     apiFetch<{ ok: boolean }>(`/api/repairs/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+  deleteRepairsByYear: (payload: {
+    year: number;
+    adminPassword: string;
+    confirmStep1: boolean;
+    confirmStep2: boolean;
+  }) =>
+    apiFetch<{ ok: boolean; year: number; deletedCount: number; remainingCount: number }>(
+      '/api/repairs/delete-by-year',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+  parseRepairImportFile: (payload: { filename: string; contentBase64: string }) =>
+    apiFetch<{
+      ok: boolean;
+      format: string;
+      headers: string[];
+      rows: string[][];
+      analysis: Array<{
+        columnIndex: number;
+        sourceHeader: string;
+        matchKind: 'exact' | 'suggested' | 'unknown';
+        autoTarget: string;
+        suggestedTarget: string;
+        reason: string;
+      }>;
+    }>('/api/repairs/parse-import-file', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  importRepairsBulk: (repairs: Partial<RepairTicket>[]) =>
+    apiFetch<{ ok: boolean; importedCount: number; repairs: RepairTicket[] }>(
+      '/api/repairs/import',
+      {
+        method: 'POST',
+        body: JSON.stringify({ repairs }),
+      }
+    ),
 
   fetchCustomers: () => apiFetch<Customer[]>('/api/customers'),
   saveCustomer: (customer: Partial<Customer>) =>
@@ -172,6 +314,26 @@ export const api = {
       method: 'DELETE',
     }),
 
+  saveReminder: (reminder: Partial<Reminder>) =>
+    apiFetch<Reminder>('/api/reminders', {
+      method: 'POST',
+      body: JSON.stringify(reminder),
+    }),
+  deleteReminder: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/reminders/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  saveUsedPurchase: (purchase: Partial<UsedPurchase>) =>
+    apiFetch<UsedPurchase>('/api/used-purchases', {
+      method: 'POST',
+      body: JSON.stringify(purchase),
+    }),
+  deleteUsedPurchase: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/used-purchases/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
   saveSettings: (settings: ShopSettings) =>
     apiFetch<ShopSettings>('/api/settings', {
       method: 'PUT',
@@ -188,6 +350,85 @@ export const api = {
         body: JSON.stringify(payload ?? {}),
       }
     ),
+
+  pickBackupFolder: () =>
+    apiFetch<{ supported: boolean; cancelled: boolean; path?: string }>(
+      '/api/backups/pick-folder',
+      { method: 'POST' }
+    ),
+
+  browseBackupFolders: (dir?: string) => {
+    const query = dir ? `?dir=${encodeURIComponent(dir)}` : '';
+    return apiFetch<BrowseFoldersResult>(`/api/backups/browse-folders${query}`);
+  },
+
+  createBackupSubfolder: (payload: { parentDir: string; name: string }) =>
+    apiFetch<{ path: string }>('/api/backups/create-folder', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  inspectBackupFile: async (file: File): Promise<BackupInspectResult> => {
+    const headers = new Headers();
+    headers.set('Content-Type', 'application/octet-stream');
+    headers.set('X-Client-Id', CLIENT_ID);
+    headers.set('X-Backup-Filename', encodeURIComponent(file.name || 'backup.db'));
+    if (memoryToken) {
+      headers.set('Authorization', `Bearer ${memoryToken}`);
+    }
+    const res = await fetch('/api/backups/inspect', {
+      method: 'POST',
+      headers,
+      body: file,
+    });
+    if (!res.ok) {
+      let message = `Errore HTTP ${res.status}`;
+      try {
+        const errBody = await res.json();
+        if (errBody?.error) message = errBody.error;
+      } catch {
+        // ignore parse failure
+      }
+      throw new Error(message);
+    }
+    return res.json() as Promise<BackupInspectResult>;
+  },
+
+  restoreBackup: async (
+    payload:
+      | { source: 'existing'; filename: string; folder?: string }
+      | { source: 'upload'; file: File }
+  ): Promise<BackupRestoreResult> => {
+    if (payload.source === 'existing') {
+      return apiFetch<BackupRestoreResult>('/api/backups/restore', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    }
+    const headers = new Headers();
+    headers.set('Content-Type', 'application/octet-stream');
+    headers.set('X-Client-Id', CLIENT_ID);
+    headers.set('X-Backup-Filename', encodeURIComponent(payload.file.name || 'backup.db'));
+    if (memoryToken) {
+      headers.set('Authorization', `Bearer ${memoryToken}`);
+    }
+    const res = await fetch('/api/backups/restore', {
+      method: 'POST',
+      headers,
+      body: payload.file,
+    });
+    if (!res.ok) {
+      let message = `Errore HTTP ${res.status}`;
+      try {
+        const errBody = await res.json();
+        if (errBody?.error) message = errBody.error;
+      } catch {
+        // ignore parse failure
+      }
+      throw new Error(message);
+    }
+    return res.json() as Promise<BackupRestoreResult>;
+  },
 
   downloadBackupFile: async (filename: string, folder?: string): Promise<void> => {
     const query = folder ? `?folder=${encodeURIComponent(folder)}` : '';
@@ -269,6 +510,21 @@ export const api = {
       `/api/repairs/${encodeURIComponent(repairId)}/signature-session/${encodeURIComponent(token)}`
     ),
 
+  createUsedPurchaseSignatureSession: (payload: {
+    usedPurchaseId?: string;
+    sellerName?: string;
+    deviceLabel?: string;
+  }) =>
+    apiFetch<UsedPurchaseSignatureSessionCreateResponse>('/api/used-purchases/signature-session', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getUsedPurchaseSignatureSessionStatus: (token: string) =>
+    apiFetch<SignatureSessionStatusResponse>(
+      `/api/used-purchases/signature-session/${encodeURIComponent(token)}`
+    ),
+
   fetchPublicSignatureSession: async (token: string): Promise<PublicSignatureSessionInfo> => {
     const res = await fetch(`/api/public/signature-session/${encodeURIComponent(token)}`);
     if (!res.ok) {
@@ -320,6 +576,22 @@ export const api = {
       `/api/repairs/${encodeURIComponent(repairId)}/photo-session/${encodeURIComponent(token)}`
     ),
 
+  createUsedPurchaseDocumentSession: (payload: {
+    usedPurchaseId?: string;
+    sellerName?: string;
+    deviceLabel?: string;
+    existingCount?: number;
+  }) =>
+    apiFetch<UsedPurchaseDocumentSessionCreateResponse>('/api/used-purchases/document-session', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getUsedPurchaseDocumentSessionStatus: (token: string) =>
+    apiFetch<UsedPurchaseDocumentSessionStatusResponse>(
+      `/api/used-purchases/document-session/${encodeURIComponent(token)}`
+    ),
+
   fetchPublicPhotoSession: async (token: string): Promise<PublicPhotoSessionInfo> => {
     const res = await fetch(`/api/public/photo-session/${encodeURIComponent(token)}`);
     if (!res.ok) {
@@ -337,7 +609,7 @@ export const api = {
 
   submitPublicPhotos: async (
     token: string,
-    photos: Array<{ name: string; dataUrl: string }>
+    photos: Array<{ name: string; dataUrl: string; capturedAt?: string; timestamped?: boolean }>
   ): Promise<PublicPhotoUploadResponse> => {
     const res = await fetch(`/api/public/photo-session/${encodeURIComponent(token)}`, {
       method: 'POST',
@@ -419,6 +691,27 @@ export const api = {
       }
     ),
 
+  getSystemPrinters: () => apiFetch<SystemPrintersResponse>('/api/printers'),
+
+  printReceiptDirect: (payload: {
+    repairId: string;
+    profileKey: PrintProfileKey;
+    overrideProfile?: Partial<PrintProfileConfig>;
+  }) =>
+    apiFetch<DirectPrintReceiptResponse>('/api/printers/print-receipt', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  printTestPage: (payload: {
+    profileKey: PrintProfileKey;
+    profile?: Partial<PrintProfileConfig>;
+  }) =>
+    apiFetch<DirectPrintReceiptResponse>('/api/printers/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   fetchPublicPrintSession: async (token: string): Promise<PublicPrintSessionPayload> => {
     const res = await fetch(`/api/public/print-session/${encodeURIComponent(token)}`);
     if (!res.ok) {
@@ -433,6 +726,180 @@ export const api = {
     }
     return res.json() as Promise<PublicPrintSessionPayload>;
   },
+
+  createAestheticProofSession: (repairId: string) =>
+    apiFetch<AestheticProofSessionCreateResponse>(
+      `/api/repairs/${encodeURIComponent(repairId)}/aesthetic-proof-session`,
+      { method: 'POST' }
+    ),
+
+  fetchPublicAestheticProof: async (token: string): Promise<PublicAestheticProofPayload> => {
+    const res = await fetch(`/api/public/aesthetic-proof/${encodeURIComponent(token)}`);
+    if (!res.ok) {
+      let message = `Errore HTTP ${res.status}`;
+      try {
+        const body = await res.json();
+        if (body?.error) message = body.error;
+      } catch {
+        // ignore parse failure
+      }
+      throw new Error(message);
+    }
+    return res.json() as Promise<PublicAestheticProofPayload>;
+  },
+
+  getMaintenanceStatus: () =>
+    apiFetch<AppMaintenanceStatus>('/api/maintenance/status'),
+
+  clearAppCache: () =>
+    apiFetch<AppMaintenanceActionResult>('/api/maintenance/clear-cache', {
+      method: 'POST',
+    }),
+
+  optimizeDatabase: () =>
+    apiFetch<AppMaintenanceActionResult>('/api/maintenance/optimize-db', {
+      method: 'POST',
+    }),
+
+  cleanOrphanMedia: () =>
+    apiFetch<AppMaintenanceActionResult>('/api/maintenance/clean-orphans', {
+      method: 'POST',
+    }),
+
+  runIntegrityCheck: () =>
+    apiFetch<AppMaintenanceActionResult>('/api/maintenance/integrity-check', {
+      method: 'POST',
+    }),
+
+  runFullHealthCheck: () =>
+    apiFetch<AppMaintenanceActionResult>('/api/maintenance/full-health-check', {
+      method: 'POST',
+    }),
+
+  // License activation & commercial serial management
+  getLicenseStatus: (refresh = false) =>
+    apiFetch<LicenseGateStatus>(`/api/licenses/status${refresh ? '?refresh=1' : ''}`),
+
+  activateLicense: (serialKey: string, label?: string) =>
+    apiFetch<LicenseGateStatus>('/api/licenses/activate', {
+      method: 'POST',
+      body: JSON.stringify({ serialKey, label }),
+    }),
+
+  deactivateLicense: (
+    options?: { unbindThisInstallation?: boolean },
+    overrideToken?: string
+  ) =>
+    apiFetch<LicenseGateStatus>('/api/licenses/deactivate', {
+      method: 'POST',
+      overrideToken,
+      body: JSON.stringify(options ?? {}),
+    }),
+
+  vendorLicenseAuth: (payload: {
+    masterPasscode?: string;
+    username?: string;
+    password?: string;
+    setupAdmin?: { displayName: string; username: string; password: string };
+  }) =>
+    apiFetch<{ token: string; displayName: string; mode: 'master' | 'admin' }>(
+      '/api/licenses/vendor-auth',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  listLicenses: (overrideToken?: string) =>
+    apiFetch<{ licenses: LicenseRecord[]; status: LicenseGateStatus }>('/api/admin/licenses', {
+      overrideToken,
+    }),
+
+  createLicense: (
+    payload: {
+      customerName: string;
+      customerCompany?: string;
+      customerEmail?: string;
+      customerPhone?: string;
+      customerVat?: string;
+      plan?: LicensePlan;
+      status?: LicenseStatus;
+      maxActivations?: number;
+      expiresAt?: string;
+      notes?: string;
+      customSerialKey?: string;
+      activateLocally?: boolean;
+      installationLabel?: string;
+    },
+    overrideToken?: string
+  ) =>
+    apiFetch<{ record: LicenseRecord; status: LicenseGateStatus }>('/api/admin/licenses', {
+      method: 'POST',
+      overrideToken,
+      body: JSON.stringify(payload),
+    }),
+
+  updateLicense: (
+    id: string,
+    payload: {
+      customerName?: string;
+      customerCompany?: string;
+      customerEmail?: string;
+      customerPhone?: string;
+      customerVat?: string;
+      plan?: LicensePlan;
+      status?: LicenseStatus;
+      maxActivations?: number;
+      expiresAt?: string;
+      notes?: string;
+    },
+    overrideToken?: string
+  ) =>
+    apiFetch<{ record: LicenseRecord; status: LicenseGateStatus }>(
+      `/api/admin/licenses/${encodeURIComponent(id)}`,
+      {
+        method: 'PUT',
+        overrideToken,
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  setLicenseStatus: (
+    id: string,
+    status: 'attivo' | 'sospeso' | 'revocato',
+    overrideToken?: string
+  ) =>
+    apiFetch<{ record: LicenseRecord; status: LicenseGateStatus }>(
+      `/api/admin/licenses/${encodeURIComponent(id)}/status`,
+      {
+        method: 'PATCH',
+        overrideToken,
+        body: JSON.stringify({ status }),
+      }
+    ),
+
+  unbindLicenseInstallations: (
+    id: string,
+    installationId?: string,
+    overrideToken?: string
+  ) =>
+    apiFetch<{ record: LicenseRecord; status: LicenseGateStatus }>(
+      `/api/admin/licenses/${encodeURIComponent(id)}/unbind`,
+      {
+        method: 'POST',
+        overrideToken,
+        body: JSON.stringify(installationId ? { installationId } : {}),
+      }
+    ),
+
+  deleteLicense: (id: string, overrideToken?: string) =>
+    apiFetch<{ ok: boolean; status: LicenseGateStatus }>(
+      `/api/admin/licenses/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+        overrideToken,
+      }
+    ),
 };
 
 export interface PrintSessionCreateResponse {
@@ -481,8 +948,16 @@ export interface OperatorSignatureSessionStatusResponse {
   settings?: ShopSettings;
 }
 
+export interface UsedPurchaseSignatureSessionCreateResponse {
+  token: string;
+  usedPurchaseId?: string;
+  sellerName: string;
+  deviceLabel: string;
+  expiresAt: number;
+}
+
 export interface PublicSignatureSessionInfo {
-  kind?: 'repair' | 'operator';
+  kind?: 'repair' | 'operator' | 'used_purchase';
   ticketNumber: string;
   shopName: string;
   deviceLabel: string;
@@ -513,10 +988,28 @@ export interface PhotoSessionStatusResponse {
   maxPhotos?: number;
 }
 
+export interface UsedPurchaseDocumentSessionCreateResponse {
+  token: string;
+  target: 'used_purchase_document';
+  expiresAt: number;
+  existingCount: number;
+  maxPhotos: number;
+}
+
+export interface UsedPurchaseDocumentSessionStatusResponse {
+  status: 'active' | 'expired';
+  target?: 'used_purchase_document';
+  expiresAt?: number;
+  documents?: UsedPurchaseDocumentAttachment[];
+  uploadedIds?: string[];
+  addedCount?: number;
+  maxPhotos?: number;
+}
+
 export interface PublicPhotoSessionInfo {
   ticketNumber: string;
   shopName: string;
-  target?: 'aestheticPhotos' | 'attachments';
+  target?: 'aestheticPhotos' | 'attachments' | 'used_purchase_document';
   deviceLabel: string;
   customerDisplay: string;
   expiresAt: number;
@@ -534,11 +1027,36 @@ export interface PublicPhotoUploadResponse {
   maxPhotos: number;
 }
 
+export interface AestheticProofSessionCreateResponse {
+  token: string;
+  repairId: string;
+  ticketNumber: string;
+  expiresAt: number;
+}
+
+export interface PublicAestheticProofPayload {
+  shopName: string;
+  shopLogo: string;
+  shopPhone: string;
+  ticketNumber: string;
+  createdAt: string;
+  customerDisplay: string;
+  deviceLabel: string;
+  imeiOrSerial: string;
+  aestheticNotes: string;
+  photos: DevicePhoto[];
+  expiresAt: number;
+}
+
 export interface PatternSessionCreateResponse {
   token: string;
   repairId: string;
   ticketNumber: string;
   expiresAt: number;
+  remoteUrl?: string | null;
+  lanUrl?: string;
+  remoteMode?: 'tunnel' | 'public_origin' | 'lan_only';
+  remoteError?: string;
 }
 
 export interface PatternSessionStatusResponse {
@@ -566,6 +1084,7 @@ export function connectRealtimeSync(
   let ws: WebSocket | null = null;
   let closedByCaller = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let reconnectAttempt = 0;
 
   const connect = () => {
     if (closedByCaller) return;
@@ -574,6 +1093,7 @@ export function connectRealtimeSync(
     ws = new WebSocket(wsUrl);
 
     ws.onopen = () => {
+      reconnectAttempt = 0;
       onConnectionChange(true);
     };
 
@@ -588,8 +1108,19 @@ export function connectRealtimeSync(
 
     ws.onclose = (ev) => {
       onConnectionChange(false);
-      if (!closedByCaller && ev.code !== 4001 && ev.code !== 4000) {
-        reconnectTimer = setTimeout(connect, 2000);
+      if (closedByCaller) return;
+      if (ev.code === 4001) {
+        notifyUnauthorized();
+        return;
+      }
+      if (ev.code === 4003) {
+        notifyLicenseBlocked();
+        return;
+      }
+      if (ev.code !== 4000) {
+        const delayMs = Math.min(15_000, 2000 * Math.pow(2, Math.min(reconnectAttempt, 3)));
+        reconnectAttempt += 1;
+        reconnectTimer = setTimeout(connect, delayMs);
       }
     };
 

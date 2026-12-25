@@ -9,6 +9,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { extractMediaFileExtension } from '../../shared/logic';
 import type { RepairAttachment } from '../../shared/types';
 import { compressMobilePhotoFile } from '../utils/photoCompress';
 
@@ -24,8 +25,6 @@ interface RepairAttachmentsSectionProps {
 
 const MAX_ATTACHMENTS = 20;
 const MAX_PDF_BYTES = 5 * 1024 * 1024;
-const SAFE_DOWNLOAD_DATA_URL_REGEX =
-  /^data:(image\/(?:jpeg|jpg|png|webp|gif)|application\/pdf);base64,/i;
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -154,15 +153,8 @@ export function RepairAttachmentsSection({
   };
 
   const handleDownloadAttachment = (att: RepairAttachment) => {
-    const match = SAFE_DOWNLOAD_DATA_URL_REGEX.exec(att.dataUrl || '');
-    if (!match) return;
-    const rawMime = match[1].toLowerCase();
-    const ext =
-      rawMime === 'application/pdf'
-        ? 'pdf'
-        : rawMime === 'image/jpeg' || rawMime === 'image/jpg'
-          ? 'jpg'
-          : rawMime.split('/')[1] || 'jpg';
+    const ext = extractMediaFileExtension(att.dataUrl);
+    if (!ext) return;
     const baseName = (att.name || 'allegato')
       .trim()
       .replace(/[/\\:*?"<>|]+/g, '_')

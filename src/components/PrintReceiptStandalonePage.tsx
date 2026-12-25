@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, Eye, EyeOff, Loader2, Printer } from 'lucide-react';
 import { api, type PublicPrintSessionPayload } from '../utils/api';
+import {
+  THERMAL_80MM_PAGE_WIDTH_MM,
+  THERMAL_80MM_PRINT_MARGIN_MM,
+  type ReceiptPaperFormat,
+} from '../utils/printReceipt';
 import { A4AutoFitSheet, type A4FitMetrics, type PrintPreviewZoom } from './A4AutoFitSheet';
-import { ReceiptDocumentBody } from './PrintReceiptOverlay';
+import { ReceiptDocumentBody, ThermalAcceptanceReceipt80mmBody } from './PrintReceiptOverlay';
 
 interface PrintReceiptStandalonePageProps {
   token: string;
@@ -15,10 +20,25 @@ export function PrintReceiptStandalonePage({ token }: PrintReceiptStandalonePage
     return param !== '0';
   }, []);
 
+  const paperFormat = useMemo<ReceiptPaperFormat>(() => {
+    if (typeof window === 'undefined') return 'a4';
+    const param = new URLSearchParams(window.location.search).get('paperFormat');
+    return param === 'thermal80mm' ? 'thermal80mm' : 'a4';
+  }, []);
+
+  const initialIncludeConditions = useMemo(() => {
+    if (typeof window === 'undefined') return true;
+    const param = new URLSearchParams(window.location.search).get('includeConditions');
+    return param !== '0';
+  }, []);
+
+  const isThermal80mm = paperFormat === 'thermal80mm';
+
   const [payload, setPayload] = useState<PublicPrintSessionPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [autoFitA4, setAutoFitA4] = useState(initialAutoFit);
+  const [includeConditions, setIncludeConditions] = useState(initialIncludeConditions);
   const [showPrintPreview, setShowPrintPreview] = useState(true);
   const [previewZoom, setPreviewZoom] = useState<PrintPreviewZoom>('fit');
   const [fitMetrics, setFitMetrics] = useState<A4FitMetrics | null>(null);
@@ -27,6 +47,14 @@ export function PrintReceiptStandalonePage({ token }: PrintReceiptStandalonePage
   const handleMetricsChange = useCallback((next: A4FitMetrics) => {
     setFitMetrics(next);
   }, []);
+
+  useEffect(() => {
+    if (!isThermal80mm) return;
+    document.body.classList.add('printing-thermal-80mm');
+    return () => {
+      document.body.classList.remove('printing-thermal-80mm');
+    };
+  }, [isThermal80mm]);
 
   useEffect(() => {
     let active = true;
@@ -52,12 +80,20 @@ export function PrintReceiptStandalonePage({ token }: PrintReceiptStandalonePage
     };
   }, [token]);
 
+  const readyToAutoPrint = Boolean(payload && (isThermal80mm || fitMetrics?.ready));
+
   useEffect(() => {
-    if (!payload || !fitMetrics?.ready || autoPrintedRef.current) return;
+    if (!payload || !readyToAutoPrint || autoPrintedRef.current) return;
     autoPrintedRef.current = true;
 
     const isDelivery = payload.mode === 'consegna';
-    document.title = `${isDelivery ? 'Ricevuta di Consegna' : 'Ricevuta di Accettazione'} ${payload.repair.ticketNumber} - ${payload.settings.shopName}`;
+    document.title = `${
+      isDelivery
+        ? 'Ricevuta di Consegna'
+        : isThermal80mm
+          ? 'Ricevuta di Accettazione 80mm'
+          : 'Ricevuta di Accettazione'
+    } ${payload.repair.ticketNumber} - ${payload.settings.shopName}`;
     document.documentElement.classList.remove('dark');
 
     let cancelled = false;
@@ -101,14 +137,18 @@ export function PrintReceiptStandalonePage({ token }: PrintReceiptStandalonePage
     return () => {
       cancelled = true;
     };
-  }, [payload, fitMetrics?.ready]);
+  }, [payload, readyToAutoPrint, isThermal80mm]);
 
   if (loading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-100 p-6 text-slate-800">
         <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-sm">
           <Loader2 className="h-5 w-5 animate-spin text-blue-600" aria-hidden="true" />
-          <span className="text-sm font-medium">Preparazione documento di stampa A4...</span>
+          <span className="text-sm font-medium">
+            {isThermal80mm
+              ? 'Preparazione ricevuta su rotolo 80 mm...'
+              : 'Preparazione documento di stampa A4...'}
+          </span>
         </div>
       </div>
     );
@@ -132,6 +172,71 @@ export function PrintReceiptStandalonePage({ token }: PrintReceiptStandalonePage
 
   const isDelivery = payload.mode === 'consegna';
   const scalePercent = Math.round((autoFitA4 ? (fitMetrics?.scale ?? 1) : 1) * 100);
+
+  if (isThermal80mm) {
+    return (
+      <div className="min-h-screen bg-slate-100 px-3 py-4 sm:px-6 sm:py-6 print:min-h-0 print:bg-white print:p-0">
+        <style>{`@media print { @page { size: ${THERMAL_80MM_PAGE_WIDTH_MM}mm auto; margin: ${THERMAL_80MM_PRINT_MARGIN_MM}mm; } }`}</style>
+        <div className="mx-auto mb-4 max-w-[520px] space-y-2.5 rounded-xl border border-slate-200 bg-white px-5 py-3.5 shadow-sm no-print">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 className="text-sm font-bold text-slate-900">
+                Ricevuta di Accettazione (Rotolo 80mm) · {payload.repair.ticketNumber}
+              </h1>
+              <p className="text-xs text-slate-600">
+                Carta termica a rotolo · Larghezza 80 mm · Margini minimi (1,5 mm)
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                window.focus();
+                window.print();
+              }}
+              className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700"
+            >
+              <Printer className="h-4 w-4" aria-hidden="true" />
+              <span>Stampa ora</span>
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2.5 text-xs">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={includeConditions}
+              onClick={() => setIncludeConditions((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-semibold ${
+                includeConditions
+                  ? 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <Check
+                className={`h-3.5 w-3.5 ${includeConditions ? 'opacity-100' : 'opacity-30'}`}
+                aria-hidden="true"
+              />
+              <span>Includi condizioni di accettazione</span>
+            </button>
+            <span className="font-mono text-[11px] font-semibold text-slate-600">
+              80 mm · Margini 1,5 mm
+            </span>
+          </div>
+        </div>
+
+        <div className="mx-auto flex justify-center print-only-container print:block">
+          <div className="thermal-80mm-sheet w-[80mm] max-w-full rounded-sm border border-slate-300 bg-white px-[1.5mm] py-[2mm] shadow-md print:w-[77mm] print:border-0 print:p-0 print:shadow-none">
+            <ThermalAcceptanceReceipt80mmBody
+              repair={payload.repair}
+              settings={payload.settings}
+              statuses={payload.statuses}
+              resolvedTechnicianSignature={payload.technicianSignature}
+              includeConditions={includeConditions}
+            />
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-100 px-3 py-4 sm:px-6 sm:py-6 print:min-h-0 print:bg-white print:p-0">

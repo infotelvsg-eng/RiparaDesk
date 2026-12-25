@@ -18,6 +18,13 @@
   --app-sidebar-muted: #94a3b8;
   --app-sidebar-hover: #1e293b;
   --app-sidebar-brand-bg: #2563eb;
+  --app-topbar-h: 52px;
+}
+
+@media (min-width: 1024px) {
+  :root {
+    --app-topbar-h: 0px;
+  }
 }
 
 :root[data-accent="blu"] {
@@ -192,7 +199,7 @@
 
 @layer base {
   body {
-    font-family: var(--font-sans);
+    font-family: var(--app-font-sans, var(--font-sans));
     background-color: #f8fafc;
     color: #0f172a;
   }
@@ -223,6 +230,9 @@
 }
 
 .sollecita-flash {
+  background-color: #dc2626;
+  border-color: #b91c1c;
+  color: #ffffff;
   animation: sollecita-blink 1s ease-in-out infinite;
 }
 
@@ -240,6 +250,7 @@
 }
 
 .spares-alert-flash {
+  color: #f97316;
   animation: spares-orange-blink 1s ease-in-out infinite;
 }
 
@@ -412,6 +423,187 @@ input[type="submit"]:not(:disabled):hover {
     0 0 0 3.5px color-mix(in srgb, var(--app-accent) 22%, transparent);
 }
 
+/* Editable field focus highlight (default light yellow #FEF9C3, customizable in Tema e aspetto) */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="file"]):not(:disabled):not(:read-only):focus,
+textarea:not(:disabled):not(:read-only):focus,
+select:not(:disabled):focus {
+  background-color: var(--app-focus-bg, #fef9c3);
+  color: var(--app-focus-text, #0f172a);
+}
+
+.dark input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="file"]):not(:disabled):not(:read-only):focus,
+.dark textarea:not(:disabled):not(:read-only):focus,
+.dark select:not(:disabled):focus {
+  background-color: var(--app-focus-bg, #fef9c3);
+  color: var(--app-focus-text, #0f172a);
+}
+
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="file"]):not(:disabled):not(:read-only):focus::placeholder,
+textarea:not(:disabled):not(:read-only):focus::placeholder {
+  color: var(--app-focus-placeholder, #64748b);
+}
+
+/* ============================================================================
+   Detailed App-Wide Graphic Customizations (Tema e aspetto)
+   Scoped via :root[data-*] attributes so defaults stay 100% untouched.
+   ============================================================================ */
+
+/* 1. Custom Page Canvas Background */
+:root[data-custom-page-bg="true"] body,
+:root[data-custom-page-bg="true"] [data-app-shell="true"] {
+  background-color: var(--app-page-bg);
+}
+
+/* 2. Custom Card / Panel / Modal Surface Background */
+:root[data-custom-surface-bg="true"] [data-app-shell="true"] .bg-white:not([data-preserve-surface="true"]):not(.a4-paper-frame):not(.a4-paper-frame *):not(.print-only-container *),
+:root.dark[data-custom-surface-bg="true"] [data-app-shell="true"] .dark\:bg-slate-900:not([data-preserve-surface="true"]):not(.a4-paper-frame):not(.a4-paper-frame *):not(.print-only-container *) {
+  background-color: var(--app-surface-bg);
+}
+
+/* 3. Custom Top Header Bar Background & Automatic Contrast Text */
+:root[data-custom-header-bg="true"] [data-app-header="true"] {
+  background-color: var(--app-header-bg);
+  border-bottom-color: var(--app-header-border);
+  color: var(--app-header-text);
+}
+
+:root[data-custom-header-bg="true"] [data-app-header="true"] > div:first-child button,
+:root[data-custom-header-bg="true"] [data-app-header="true"] > div:first-child span,
+:root[data-custom-header-bg="true"] [data-app-header="true"] > div:first-child a {
+  color: var(--app-header-text);
+}
+
+:root[data-custom-header-bg="true"] [data-app-header="true"] nav span[aria-hidden="true"] {
+  color: var(--app-header-muted);
+}
+
+:root[data-custom-header-bg="true"] [data-app-header="true"] [data-testid="autosave-indicator"],
+:root[data-custom-header-bg="true"] [data-app-header="true"] [data-testid="autosave-indicator"] span {
+  color: var(--app-header-text);
+}
+
+/* 4. Custom Primary Text Color */
+:root[data-custom-text-color="true"] body,
+:root[data-custom-text-color="true"] [data-app-shell="true"],
+:root[data-custom-text-color="true"] [data-app-shell="true"] .text-slate-900:not([data-preserve-surface="true"]):not(.a4-paper-frame *):not(.print-only-container *),
+:root[data-custom-text-color="true"] [data-app-shell="true"] .text-slate-800:not([data-preserve-surface="true"]):not(.a4-paper-frame *):not(.print-only-container *),
+:root.dark[data-custom-text-color="true"] [data-app-shell="true"] .dark\:text-slate-100:not([data-preserve-surface="true"]):not(.a4-paper-frame *):not(.print-only-container *),
+:root.dark[data-custom-text-color="true"] [data-app-shell="true"] .dark\:text-slate-200:not([data-preserve-surface="true"]):not(.a4-paper-frame *):not(.print-only-container *) {
+  color: var(--app-text-primary);
+}
+
+/* 5. Custom Borders & Dividers Color */
+:root[data-custom-border-color="true"] [data-app-shell="true"] .border-slate-200:not([data-preserve-surface="true"]):not(.a4-paper-frame *):not(.print-only-container *),
+:root[data-custom-border-color="true"] [data-app-shell="true"] .border-slate-300:not([data-preserve-surface="true"]):not(.a4-paper-frame *):not(.print-only-container *),
+:root.dark[data-custom-border-color="true"] [data-app-shell="true"] .dark\:border-slate-800:not([data-preserve-surface="true"]):not(.a4-paper-frame *):not(.print-only-container *),
+:root.dark[data-custom-border-color="true"] [data-app-shell="true"] .dark\:border-slate-700:not([data-preserve-surface="true"]):not(.a4-paper-frame *):not(.print-only-container *) {
+  border-color: var(--app-border-color);
+}
+
+/* 6. Global Border Radius Styles */
+:root[data-radius="squadrato"] [data-app-shell="true"] .rounded-md:not([data-preserve-surface="true"]) { border-radius: 2px; }
+:root[data-radius="squadrato"] [data-app-shell="true"] .rounded-lg:not([data-preserve-surface="true"]) { border-radius: 4px; }
+:root[data-radius="squadrato"] [data-app-shell="true"] .rounded-xl:not([data-preserve-surface="true"]) { border-radius: 5px; }
+:root[data-radius="squadrato"] [data-app-shell="true"] .rounded-2xl:not([data-preserve-surface="true"]) { border-radius: 6px; }
+
+:root[data-radius="arrotondato"] [data-app-shell="true"] .rounded-md:not([data-preserve-surface="true"]) { border-radius: 10px; }
+:root[data-radius="arrotondato"] [data-app-shell="true"] .rounded-lg:not([data-preserve-surface="true"]) { border-radius: 13px; }
+:root[data-radius="arrotondato"] [data-app-shell="true"] .rounded-xl:not([data-preserve-surface="true"]) { border-radius: 18px; }
+:root[data-radius="arrotondato"] [data-app-shell="true"] .rounded-2xl:not([data-preserve-surface="true"]) { border-radius: 22px; }
+
+:root[data-radius="pillola"] [data-app-shell="true"] .rounded-md:not([data-preserve-surface="true"]) { border-radius: 14px; }
+:root[data-radius="pillola"] [data-app-shell="true"] .rounded-lg:not([data-preserve-surface="true"]) { border-radius: 18px; }
+:root[data-radius="pillola"] [data-app-shell="true"] .rounded-xl:not([data-preserve-surface="true"]) { border-radius: 22px; }
+:root[data-radius="pillola"] [data-app-shell="true"] .rounded-2xl:not([data-preserve-surface="true"]) { border-radius: 28px; }
+
+/* 7. Card Elevation / Surface Relief */
+:root[data-elevation="piatto"] [data-app-shell="true"] .shadow-xs,
+:root[data-elevation="piatto"] [data-app-shell="true"] .shadow-sm,
+:root[data-elevation="piatto"] [data-app-shell="true"] .shadow-md,
+:root[data-elevation="piatto"] [data-app-shell="true"] .shadow-lg {
+  box-shadow: none;
+}
+
+:root[data-elevation="elevato"] [data-app-shell="true"] .rounded-xl.border:not(button):not(input):not(select):not([data-preserve-surface="true"]),
+:root[data-elevation="elevato"] [data-app-shell="true"] .rounded-2xl.border:not(button):not([data-preserve-surface="true"]) {
+  box-shadow:
+    0 10px 24px -8px rgba(15, 23, 42, 0.14),
+    0 3px 8px -2px rgba(15, 23, 42, 0.08);
+}
+
+:root.dark[data-elevation="elevato"] [data-app-shell="true"] .rounded-xl.border:not(button):not(input):not(select):not([data-preserve-surface="true"]),
+:root.dark[data-elevation="elevato"] [data-app-shell="true"] .rounded-2xl.border:not(button):not([data-preserve-surface="true"]) {
+  box-shadow:
+    0 12px 28px -6px rgba(0, 0, 0, 0.55),
+    0 4px 10px -2px rgba(0, 0, 0, 0.35);
+}
+
+:root[data-elevation="contorno"] [data-app-shell="true"] .rounded-xl.border:not([data-preserve-surface="true"]),
+:root[data-elevation="contorno"] [data-app-shell="true"] .rounded-2xl.border:not([data-preserve-surface="true"]) {
+  border-width: 1.5px;
+  box-shadow: none;
+}
+
+/* 8. Interface Density */
+:root[data-density="compatta"] [data-app-header="true"] {
+  padding-top: 0.35rem;
+  padding-bottom: 0.35rem;
+}
+
+:root[data-density="compatta"] [data-app-shell="true"] main {
+  padding-top: 0.55rem;
+  padding-bottom: 0.55rem;
+}
+
+:root[data-density="compatta"] [data-app-shell="true"] table td,
+:root[data-density="compatta"] [data-app-shell="true"] table th {
+  padding-top: 0.35rem;
+  padding-bottom: 0.35rem;
+}
+
+:root[data-density="ampia"] [data-app-header="true"] {
+  padding-top: 0.65rem;
+  padding-bottom: 0.65rem;
+}
+
+:root[data-density="ampia"] [data-app-shell="true"] main {
+  padding-top: 1.25rem;
+  padding-bottom: 1.25rem;
+}
+
+:root[data-density="ampia"] [data-app-shell="true"] table td,
+:root[data-density="ampia"] [data-app-shell="true"] table th {
+  padding-top: 0.85rem;
+  padding-bottom: 0.85rem;
+}
+
+/* 9. High Contrast Mode */
+:root[data-contrast="alto"] [data-app-shell="true"] .border-slate-200:not([data-preserve-surface="true"]) {
+  border-color: #94a3b8;
+}
+
+:root.dark[data-contrast="alto"] [data-app-shell="true"] .dark\:border-slate-800:not([data-preserve-surface="true"]) {
+  border-color: #475569;
+}
+
+:root[data-contrast="alto"] [data-app-shell="true"] .text-slate-500:not([data-preserve-surface="true"]) {
+  color: #334155;
+}
+
+:root.dark[data-contrast="alto"] [data-app-shell="true"] .dark\:text-slate-400:not([data-preserve-surface="true"]) {
+  color: #cbd5e1;
+}
+
+/* 10. Reduced Motion Toggle */
+:root[data-reduced-motion="true"] *,
+:root[data-reduced-motion="true"] *::before,
+:root[data-reduced-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
 /* Print optimization for receipts and quotes */
 @media print {
   @page {
@@ -492,5 +684,34 @@ input[type="submit"]:not(:disabled):hover {
   .print-avoid-break {
     break-inside: avoid;
     page-break-inside: avoid;
+  }
+
+  @page thermal80mm {
+    size: 80mm auto;
+    margin: 1.5mm;
+  }
+
+  body.printing-thermal-80mm,
+  body.printing-thermal-80mm .print-receipt-portal,
+  body.printing-thermal-80mm .print-only-container {
+    width: 77mm !important;
+    max-width: 77mm !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .thermal-80mm-sheet {
+    page: thermal80mm;
+    width: 77mm !important;
+    max-width: 77mm !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    color: #000000 !important;
   }
 }

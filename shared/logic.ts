@@ -1,8 +1,8 @@
 import type {
   AestheticCondition,
   Appointment,
+  AppointmentStatus,
   AutoBackupFrequency,
-  AutoBackupScope,
   AutoBackupSettings,
   ColumnConfig,
   Customer,
@@ -12,16 +12,25 @@ import type {
   OperationLogEntry,
   OperationLogType,
   Operator,
+  PrintOrientation,
+  PrintPaperFormat,
+  PrintProfileConfig,
+  PrintProfileKey,
+  PrintSettingsConfig,
   QuoteColumnConfig,
   QuoteColumnKey,
   ReceiptConditionItem,
   ReceiptConditionScope,
+  Reminder,
   RepairCostItem,
   RepairTicket,
   ShopSettings,
   SparePart,
+  SparePartStatus,
   StatusConfig,
   StatusHistoryEntry,
+  UsedPurchasePaymentMethod,
+  UsedValuationLink,
   WhatsAppTemplate,
 } from './types';
 
@@ -41,12 +50,37 @@ export const DEFAULT_SHOP_OPENING_HOURS =
   'Siamo aperti dal lunedì al sabato dalle ore 9 alle ore 13 e dalle ore 16 alle ore 20';
 
 const SAFE_IMAGE_DATA_URL_REGEX = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+const SAFE_INTERNAL_IMAGE_MEDIA_URL_REGEX = /^\/api\/media\/[a-f0-9]{32}\.(?:png|jpg|jpeg|webp|gif)$/;
+const SAFE_INTERNAL_PNG_MEDIA_URL_REGEX = /^\/api\/media\/[a-f0-9]{32}\.png$/;
+const SAFE_INTERNAL_ANY_MEDIA_URL_REGEX = /^\/api\/media\/[a-f0-9]{32}\.(?:png|jpg|jpeg|webp|gif|pdf)$/;
 const MAX_SHOP_LOGO_DATA_URL_LENGTH = 1_500_000;
+
+export function isInternalMediaUrl(value: unknown): value is string {
+  return typeof value === 'string' && SAFE_INTERNAL_ANY_MEDIA_URL_REGEX.test(value.trim());
+}
+
+export function extractMediaFileExtension(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  const dataMatch = /^data:(image\/(jpeg|jpg|png|webp|gif)|application\/pdf);base64,/i.exec(trimmed);
+  if (dataMatch) {
+    if (dataMatch[1].toLowerCase() === 'application/pdf') return 'pdf';
+    const rawExt = (dataMatch[2] || 'jpg').toLowerCase();
+    return rawExt === 'jpeg' ? 'jpg' : rawExt;
+  }
+  const mediaMatch = /^\/api\/media\/[a-f0-9]{32}\.(png|jpg|jpeg|webp|gif|pdf)$/i.exec(trimmed);
+  if (mediaMatch) {
+    const rawExt = mediaMatch[1].toLowerCase();
+    return rawExt === 'jpeg' ? 'jpg' : rawExt;
+  }
+  return null;
+}
 
 export function sanitizeShopLogoDataUrl(value: unknown): string {
   if (typeof value !== 'string') return '';
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > MAX_SHOP_LOGO_DATA_URL_LENGTH) return '';
+  if (SAFE_INTERNAL_IMAGE_MEDIA_URL_REGEX.test(trimmed)) return trimmed;
   return SAFE_IMAGE_DATA_URL_REGEX.test(trimmed) ? trimmed : '';
 }
 
@@ -210,6 +244,22 @@ export function getVisibleDeviceBrands(
 
 export function filterBrandSuggestions(allBrands: string[], query: string): string[] {
   return filterPresetSuggestions(allBrands, query);
+}
+
+export function normalizeDeviceModels(models?: unknown): string[] {
+  if (!Array.isArray(models)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of models) {
+    if (typeof raw !== 'string') continue;
+    const clean = raw.trim().replace(/\s+/g, ' ');
+    if (!clean) continue;
+    const key = clean.toLocaleLowerCase('it-IT');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(clean);
+  }
+  return result;
 }
 
 export function normalizeQuickFaults(faults?: string[]): string[] {
@@ -501,6 +551,106 @@ export function findDuplicateCustomerName(
   };
 }
 
+/**
+ * Finds existing customers matching live typed Cognome and/or Nome inputs.
+ * Shared between Riquadro 01 (Accettazione e dati cliente) and Rubrica clienti
+ * so live suggestions and highlights stay 100% consistent.
+ */
+export function findLiveCustomerMatches(
+  customers: Customer[],
+  typedLastName: string,
+  typedFirstName: string,
+  linkedCustomer?: Pick<Customer, 'id' | 'lastName' | 'firstName'> | null
+): Customer[] {
+  const typedLast = (typedLastName || '').trim().toLocaleLowerCase('it-IT');
+  const typedFirst = (typedFirstName || '').trim().toLocaleLowerCase('it-IT');
+  if (!typedLast && !typedFirst) return [];
+
+  // If the currently recalled/edited customer still matches identically, don't suggest itself as a new match
+  const linkedSameAsTyped =
+    Boolean(linkedCustomer) &&
+    (linkedCustomer?.lastName || '').trim().toLocaleLowerCase('it-IT') === typedLast &&
+    (linkedCustomer?.firstName || '').trim().toLocaleLowerCase('it-IT') === typedFirst;
+
+  const scored: { customer: Customer; rank: number }[] = [];
+  for (const c of customers) {
+    if (linkedSameAsTyped && linkedCustomer && c.id === linkedCustomer.id) continue;
+    const cLast = (c.lastName || '').trim().toLocaleLowerCase('it-IT');
+    const cFirst = (c.firstName || '').trim().toLocaleLowerCase('it-IT');
+
+    if (typedLast && typedFirst) {
+      if (cLast.includes(typedLast) && cFirst.includes(typedFirst)) {
+        const rank =
+          cLast.startsWith(typedLast) && cFirst.startsWith(typedFirst)
+            ? 0
+            : cLast.startsWith(typedLast) || cFirst.startsWith(typedFirst)
+              ? 1
+              : 2;
+        scored.push({ customer: c, rank });
+      }
+    } else if (typedLast) {
+      if (cLast.includes(typedLast)) {
+        scored.push({ customer: c, rank: cLast.startsWith(typedLast) ? 0 : 1 });
+      }
+    } else if (typedFirst) {
+      if (cFirst.includes(typedFirst)) {
+        scored.push({ customer: c, rank: cFirst.startsWith(typedFirst) ? 0 : 1 });
+      }
+    }
+  }
+
+  scored.sort((a, b) => {
+    if (a.rank !== b.rank) return a.rank - b.rank;
+    const lastCmp = (a.customer.lastName || '').localeCompare(b.customer.lastName || '', 'it', {
+      sensitivity: 'base',
+    });
+    if (lastCmp !== 0) return lastCmp;
+    return (a.customer.firstName || '').localeCompare(b.customer.firstName || '', 'it', {
+      sensitivity: 'base',
+    });
+  });
+
+  return scored.map((s) => s.customer);
+}
+
+/**
+ * Sorts customers alphabetically (Cognome, then Nome in Italian locale) and filters
+ * by both "Cognome Nome" and "Nome Cognome", phone (with or without spaces), email, notes, and custom fields.
+ */
+export function sortAndFilterCustomersDirectory(
+  customers: Customer[],
+  rawQuery: string
+): Customer[] {
+  const sorted = [...customers].sort((a, b) => {
+    const lastCmp = (a.lastName || '').localeCompare(b.lastName || '', 'it', {
+      sensitivity: 'base',
+    });
+    if (lastCmp !== 0) return lastCmp;
+    return (a.firstName || '').localeCompare(b.firstName || '', 'it', {
+      sensitivity: 'base',
+    });
+  });
+
+  const q = rawQuery.trim().toLocaleLowerCase('it-IT');
+  if (!q) return sorted;
+
+  const qDigits = q.replace(/\D/g, '');
+  return sorted.filter((c) => {
+    const customVals = c.customFields ? Object.values(c.customFields).join(' ') : '';
+    const haystack = `${c.lastName || ''} ${c.firstName || ''} ${c.firstName || ''} ${
+      c.lastName || ''
+    } ${c.phone || ''} ${c.phone2 || ''} ${c.email || ''} ${c.notes || ''} ${customVals}`.toLocaleLowerCase(
+      'it-IT'
+    );
+    if (haystack.includes(q)) return true;
+    if (qDigits.length >= 3) {
+      const phoneDigits = `${c.phone || ''}${c.phone2 || ''}`.replace(/\D/g, '');
+      if (phoneDigits.includes(qDigits)) return true;
+    }
+    return false;
+  });
+}
+
 const LEGACY_CHECKLIST_LABELS: { key: keyof DeviceChecklist; label: string }[] = [
   { key: 'schermo', label: 'Schermo' },
   { key: 'scocca', label: 'Scocca' },
@@ -734,19 +884,39 @@ export function parseAnnualTicketSequence(ticketNumber: string, year: number): n
   return seq;
 }
 
-export function generateNextTicketNumber(
-  repairs: Pick<RepairTicket, 'ticketNumber'>[],
+export function findLowestAvailableTicketSequence(
+  repairs: ReadonlyArray<Pick<RepairTicket, 'ticketNumber'>>,
   year = getItalianCalendarYear(),
-  existingYearCounter = 0
-): string {
-  let maxSeq = Math.max(0, Number.isFinite(existingYearCounter) ? existingYearCounter : 0);
+  extraTicketNumbers?: Iterable<string>
+): number {
+  const used = new Set<number>();
   for (const r of repairs) {
     const seq = parseAnnualTicketSequence(r.ticketNumber, year);
-    if (seq !== null && seq > maxSeq) {
-      maxSeq = seq;
+    if (seq !== null) {
+      used.add(seq);
     }
   }
-  return formatTicketNumber(maxSeq + 1, year);
+  if (extraTicketNumbers) {
+    for (const rawTicketNumber of extraTicketNumbers) {
+      const seq = parseAnnualTicketSequence(rawTicketNumber, year);
+      if (seq !== null) {
+        used.add(seq);
+      }
+    }
+  }
+  let candidate = 1;
+  while (used.has(candidate)) {
+    candidate += 1;
+  }
+  return candidate;
+}
+
+export function generateNextTicketNumber(
+  repairs: ReadonlyArray<Pick<RepairTicket, 'ticketNumber'>>,
+  year = getItalianCalendarYear(),
+  _existingYearCounter?: number
+): string {
+  return formatTicketNumber(findLowestAvailableTicketSequence(repairs, year), year);
 }
 
 export function formatAcceptanceDateTime(isoString: string): string {
@@ -919,10 +1089,24 @@ export function filterAndSortRepairs(
     return sortResults(exactNormalizedTicketMatches);
   }
 
+  const tokens = q.split(/\s+/).filter(Boolean);
+  const queryDigits = rawQuery.replace(/\D+/g, '');
+
   const filtered = byStatus.filter((repair) => {
     const ticketNormalized = normalizeTicketBarcodeQuery(repair.ticketNumber);
     const ticketCanonical = canonicalAnnualTicketKey(repair.ticketNumber) ?? '';
     const ticketDigitsOnly = ticketNormalized.replace(/-/g, '');
+    const costTexts = (repair.costItems ?? []).map(
+      (item) => `${item.description} ${item.type} ${item.unitPrice}`
+    );
+    const attachmentTexts = (repair.attachments ?? []).map((att) => att.name);
+    const photoTexts = (repair.aestheticPhotos ?? []).map((ph) => ph.name);
+    const historyTexts = (repair.statusHistory ?? []).map(
+      (h) => `${h.note ?? ''} ${h.operatorName ?? ''}`
+    );
+    const logTexts = (repair.operationLog ?? []).map(
+      (l) => `${l.title ?? ''} ${l.details ?? ''} ${l.operatorName ?? ''}`
+    );
 
     const haystack = [
       repair.ticketNumber,
@@ -932,8 +1116,11 @@ export function filterAndSortRepairs(
       repair.customerFirstName,
       repair.customerLastName,
       `${repair.customerFirstName} ${repair.customerLastName}`,
+      `${repair.customerLastName} ${repair.customerFirstName}`,
       repair.customerPhone,
+      repair.customerPhone.replace(/\D+/g, ''),
       repair.customerPhone2 ?? '',
+      (repair.customerPhone2 ?? '').replace(/\D+/g, ''),
       repair.customerEmail,
       repair.customerNotes ?? '',
       repair.deviceType ?? '',
@@ -941,16 +1128,38 @@ export function filterAndSortRepairs(
       repair.model,
       `${repair.brand} ${repair.model}`,
       repair.imeiOrSerial,
+      repair.unlockCode ?? '',
+      repair.unlockPattern?.length ? formatUnlockPattern(repair.unlockPattern) : '',
       repair.deliveredAccessories ?? '',
       repair.reportedIssue,
       getEffectiveAestheticNotes(repair),
       repair.internalNotes,
+      repair.repairNotes ?? '',
+      repair.deliveryNotes ?? '',
+      repair.attachmentNotes ?? '',
+      repair.courtesyDeviceDetails ?? '',
+      repair.courtesyAccessoriesDetails ?? '',
+      repair.entryDate ?? '',
+      repair.estimatedDeliveryDate ?? '',
       repair.assignedOperator ?? '',
+      repair.urgent ? 'urgente' : '',
+      repair.warranty90Days ? 'garanzia 90 giorni' : '',
+      repair.warrantyPurchase ? 'garanzia acquisto' : '',
+      repair.warrantyExternalManagement ? 'garanzia gestione esterna' : '',
+      ...costTexts,
+      ...attachmentTexts,
+      ...photoTexts,
+      ...historyTexts,
+      ...logTexts,
     ]
       .join(' ')
       .toLowerCase();
 
-    return haystack.includes(q) || (normalizedBarcodeQ.length > 0 && haystack.includes(normalizedBarcodeQ));
+    if (haystack.includes(q)) return true;
+    if (normalizedBarcodeQ.length > 0 && haystack.includes(normalizedBarcodeQ)) return true;
+    if (queryDigits.length >= 4 && haystack.includes(queryDigits)) return true;
+    if (tokens.length > 1 && tokens.every((tok) => haystack.includes(tok))) return true;
+    return false;
   });
 
   return sortResults(filtered);
@@ -1297,68 +1506,179 @@ export function buildGoogleCalendarEventPayload(appointment: Appointment, shopNa
   };
 }
 
+export const MAX_RETAINED_BACKUPS = 10;
+
+export const DEFAULT_MEDIA_FOLDER = 'media';
+
 export const DEFAULT_AUTO_BACKUP_SETTINGS: AutoBackupSettings = {
-  enabled: false,
+  enabled: true,
   scope: 'database',
   frequency: 'daily',
   destinationFolder: 'backups',
+  mediaFolder: DEFAULT_MEDIA_FOLDER,
 };
 
-export function sanitizeBackupFolderPath(raw?: string | null): string {
-  if (typeof raw !== 'string') return DEFAULT_AUTO_BACKUP_SETTINGS.destinationFolder;
-  const segments = raw
+export function isAbsoluteBackupPath(raw?: string | null): boolean {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  // Windows drive path (e.g. C:\Backups or D:/RiparaDesk)
+  if (/^[a-zA-Z]:[\\/]/.test(trimmed)) return true;
+  // Windows UNC share (e.g. \\NAS\Backups)
+  if (/^\\\\[^\\/\0]+\\[^\\/\0]+/.test(trimmed)) return true;
+  // POSIX absolute path (e.g. /Users/shop/Backups or /mnt/nas/backups)
+  if (trimmed.startsWith('/')) return true;
+  return false;
+}
+
+function sanitizeStorageFolderPath(raw: string | null | undefined, defaultFolder: string): string {
+  if (typeof raw !== 'string') return defaultFolder;
+  const trimmed = raw.trim().replace(/\0/g, '');
+  if (!trimmed) return defaultFolder;
+
+  // Windows drive path (e.g. C:\Users\Shop\Backups)
+  const winDriveMatch = /^([a-zA-Z]):[\\/](.*)$/.exec(trimmed);
+  if (winDriveMatch) {
+    const drive = winDriveMatch[1].toUpperCase();
+    const rest = winDriveMatch[2]
+      .replace(/\//g, '\\')
+      .split('\\')
+      .map((seg) => seg.trim().replace(/[<>:"|?*]/g, '').replace(/^\.+$/, ''))
+      .filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
+    return rest.length > 0 ? `${drive}:\\${rest.join('\\')}` : `${drive}:\\`;
+  }
+
+  // Windows UNC share (e.g. \\NAS\RiparaDesk\Backups)
+  if (trimmed.startsWith('\\\\')) {
+    const uncParts = trimmed
+      .slice(2)
+      .replace(/\//g, '\\')
+      .split('\\')
+      .map((seg) => seg.trim().replace(/[<>:"|?*]/g, '').replace(/^\.+$/, ''))
+      .filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
+    if (uncParts.length >= 2) {
+      return `\\\\${uncParts.join('\\')}`;
+    }
+    return defaultFolder;
+  }
+
+  // POSIX absolute path (e.g. /Users/shop/Backups) — only keep leading / when path has no traversal or wildcard chars
+  if (trimmed.startsWith('/')) {
+    const rawParts = trimmed.split(/[\\/]/);
+    const hasTraversal = rawParts.some((seg) => seg.trim() === '..');
+    const hasUnsafeChars = /[<>:"|?*\\]/.test(trimmed);
+    const cleanParts = rawParts
+      .map((seg) => seg.trim().replace(/[^a-zA-Z0-9._ -]/g, '').replace(/^\.+$/, ''))
+      .filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..');
+    if (cleanParts.length === 0) return defaultFolder;
+    if (!hasTraversal && !hasUnsafeChars) {
+      return `/${cleanParts.join('/')}`;
+    }
+    return cleanParts.slice(0, 4).join('/');
+  }
+
+  // Relative subfolder inside active NAS directory
+  const segments = trimmed
     .replace(/\\/g, '/')
     .split('/')
     .map((seg) => seg.trim().replace(/[^a-zA-Z0-9._ -]/g, '').replace(/^\.+$/, ''))
     .filter((seg) => seg.length > 0 && seg !== '.' && seg !== '..')
     .slice(0, 4);
-  if (segments.length === 0) return DEFAULT_AUTO_BACKUP_SETTINGS.destinationFolder;
+  if (segments.length === 0) return defaultFolder;
   return segments.join('/');
+}
+
+export function sanitizeBackupFolderPath(raw?: string | null): string {
+  return sanitizeStorageFolderPath(raw, DEFAULT_AUTO_BACKUP_SETTINGS.destinationFolder);
+}
+
+export function sanitizeMediaFolderPath(raw?: string | null): string {
+  return sanitizeStorageFolderPath(raw, DEFAULT_MEDIA_FOLDER);
+}
+
+export const SQLITE_BACKUP_FILENAME_REGEX = /^[a-zA-Z0-9._-]+\.(?:db|sqlite|sqlite3)$/i;
+export const SQLITE_FILE_HEADER_ASCII = 'SQLite format 3\0';
+
+export function isValidSqliteBackupFilename(filename: unknown): filename is string {
+  if (typeof filename !== 'string') return false;
+  const trimmed = filename.trim();
+  if (!trimmed || trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('..')) {
+    return false;
+  }
+  return SQLITE_BACKUP_FILENAME_REGEX.test(trimmed);
+}
+
+export function isSqliteFileHeader(bytes: Uint8Array): boolean {
+  if (!bytes || bytes.length < 16) return false;
+  for (let i = 0; i < 16; i++) {
+    if (bytes[i] !== SQLITE_FILE_HEADER_ASCII.charCodeAt(i)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function normalizeAutoBackupSettings(
   raw?: Partial<AutoBackupSettings> | null
 ): AutoBackupSettings {
-  const validScope: AutoBackupScope =
-    raw?.scope === 'full_app' || raw?.scope === 'database' ? raw.scope : 'database';
-  const validFrequency: AutoBackupFrequency =
-    raw?.frequency === 'hourly' ||
-    raw?.frequency === 'daily' ||
-    raw?.frequency === 'weekly' ||
-    raw?.frequency === 'monthly'
-      ? raw.frequency
-      : 'daily';
+  const rawFilename =
+    typeof raw?.lastBackupFilename === 'string' && isValidSqliteBackupFilename(raw.lastBackupFilename)
+      ? raw.lastBackupFilename.trim()
+      : undefined;
 
   return {
-    enabled: Boolean(raw?.enabled),
-    scope: validScope,
-    frequency: validFrequency,
+    // Automatic SQLite backup is always enabled and strictly runs daily on first app launch
+    enabled: true,
+    scope: 'database',
+    frequency: 'daily',
     destinationFolder: sanitizeBackupFolderPath(raw?.destinationFolder),
-    lastBackupAt: typeof raw?.lastBackupAt === 'string' && raw.lastBackupAt ? raw.lastBackupAt : undefined,
-    lastBackupFilename:
-      typeof raw?.lastBackupFilename === 'string' && raw.lastBackupFilename
-        ? raw.lastBackupFilename
+    mediaFolder: sanitizeMediaFolderPath(raw?.mediaFolder),
+    lastBackupAt:
+      rawFilename && typeof raw?.lastBackupAt === 'string' && raw.lastBackupAt
+        ? raw.lastBackupAt
         : undefined,
-    lastBackupScope:
-      raw?.lastBackupScope === 'full_app' || raw?.lastBackupScope === 'database'
-        ? raw.lastBackupScope
-        : undefined,
+    lastBackupFilename: rawFilename,
+    lastBackupScope: rawFilename ? 'database' : undefined,
     lastBackupTrigger:
-      raw?.lastBackupTrigger === 'manual' ||
-      raw?.lastBackupTrigger === 'startup' ||
-      raw?.lastBackupTrigger === 'scheduled'
+      rawFilename &&
+      (raw?.lastBackupTrigger === 'manual' ||
+        raw?.lastBackupTrigger === 'startup' ||
+        raw?.lastBackupTrigger === 'scheduled')
         ? raw.lastBackupTrigger
         : undefined,
     lastBackupSizeBytes:
-      typeof raw?.lastBackupSizeBytes === 'number' && Number.isFinite(raw.lastBackupSizeBytes)
+      rawFilename &&
+      typeof raw?.lastBackupSizeBytes === 'number' &&
+      Number.isFinite(raw.lastBackupSizeBytes)
         ? raw.lastBackupSizeBytes
         : undefined,
     lastBackupAttachmentsCount:
+      rawFilename &&
       typeof raw?.lastBackupAttachmentsCount === 'number' &&
       Number.isFinite(raw.lastBackupAttachmentsCount)
         ? raw.lastBackupAttachmentsCount
         : undefined,
   };
+}
+
+/**
+ * Given a list of backup records, returns the older records beyond `maxKeep`
+ * (default 10) that should be automatically deleted.
+ */
+export function selectBackupsToPrune<T extends { filename: string; createdAt: string }>(
+  records: readonly T[],
+  maxKeep: number = MAX_RETAINED_BACKUPS
+): T[] {
+  const safeKeep = Math.max(1, Math.floor(maxKeep));
+  if (records.length <= safeKeep) return [];
+  const sortedNewestFirst = [...records].sort((a, b) => {
+    const aMs = Date.parse(a.createdAt);
+    const bMs = Date.parse(b.createdAt);
+    const timeDiff = (Number.isFinite(bMs) ? bMs : 0) - (Number.isFinite(aMs) ? aMs : 0);
+    if (timeDiff !== 0) return timeDiff;
+    return b.filename.localeCompare(a.filename);
+  });
+  return sortedNewestFirst.slice(safeKeep);
 }
 
 export function getAutoBackupIntervalMs(frequency: AutoBackupFrequency): number {
@@ -1374,23 +1694,33 @@ export function getAutoBackupIntervalMs(frequency: AutoBackupFrequency): number 
   }
 }
 
+/**
+ * Automatic SQLite backup runs strictly once per Italian calendar day (Europe/Rome)
+ * at the first app launch on any workstation.
+ * Comparing by calendar day ensures that a backup taken yesterday afternoon (e.g. 18:00)
+ * still triggers a fresh backup at first launch the next morning (e.g. 08:30).
+ */
 export function isAutoBackupDue(
   config: AutoBackupSettings,
   nowMs: number = Date.now()
 ): boolean {
-  if (!config.enabled) return false;
   if (!config.lastBackupAt) return true;
   const lastMs = Date.parse(config.lastBackupAt);
   if (!Number.isFinite(lastMs)) return true;
-  return nowMs - lastMs >= getAutoBackupIntervalMs(config.frequency);
+  const lastDay = getItalianDateInputValue(new Date(lastMs));
+  const todayDay = getItalianDateInputValue(new Date(nowMs));
+  return lastDay !== todayDay;
 }
 
-export function getNextAutoBackupIso(config: AutoBackupSettings): string | null {
-  if (!config.enabled) return null;
-  if (!config.lastBackupAt) return null;
-  const lastMs = Date.parse(config.lastBackupAt);
-  if (!Number.isFinite(lastMs)) return null;
-  return new Date(lastMs + getAutoBackupIntervalMs(config.frequency)).toISOString();
+export function getNextAutoBackupIso(
+  config: AutoBackupSettings,
+  nowMs: number = Date.now()
+): string | null {
+  if (isAutoBackupDue(config, nowMs)) return null;
+  const todayDay = getItalianDateInputValue(new Date(nowMs));
+  const [y, m, d] = todayDay.split('-').map(Number);
+  if (!y || !m || !d) return null;
+  return new Date(Date.UTC(y, m - 1, d + 1, 0, 0, 0)).toISOString();
 }
 
 export const ACCESSORY_ORDER_CATEGORIES = [
@@ -1468,21 +1798,26 @@ export function buildAccessoryArrivalWhatsAppMessage(
 
 export const KO_REPAIR_STATUS_ID = 'ko_riparazione';
 export const KO_DIAGNOSTIC_FEE_ITEM_ID = 'diag_ko_fee';
-export const KO_DIAGNOSTIC_FEE_DESCRIPTION = 'COSTO DIAGNOSI (KO RIPARAZIONE)';
+export const KO_DIAGNOSTIC_FEE_DESCRIPTION = 'COSTO DIAGNOSI (NON RIPARATO)';
 
 export function isKoRepairStatus(
   status?: Pick<StatusConfig, 'id' | 'label'> | string | null
 ): boolean {
   if (!status) return false;
   if (typeof status === 'string') {
-    const normalized = status.trim().toLowerCase();
-    return normalized === KO_REPAIR_STATUS_ID || normalized === 'ko riparazione';
+    const normalized = status.trim().toLowerCase().replace(/\s+/g, ' ');
+    return (
+      normalized === KO_REPAIR_STATUS_ID ||
+      normalized === 'ko riparazione' ||
+      normalized === 'non riparato'
+    );
   }
   const idLower = (status.id || '').trim().toLowerCase();
   const labelLower = (status.label || '').trim().toLowerCase().replace(/\s+/g, ' ');
   return (
     idLower === KO_REPAIR_STATUS_ID ||
     labelLower === 'ko riparazione' ||
+    labelLower === 'non riparato' ||
     labelLower.startsWith('ko ')
   );
 }
@@ -1513,6 +1848,145 @@ export function isDeliveredRepairStatus(
   return idLower === DELIVERED_REPAIR_STATUS_ID || labelLower === 'consegnato';
 }
 
+export const DELIVERED_IMEI_REQUIRED_ERROR =
+  'Compila il campo obbligatorio IMEI / Seriale (almeno 1 carattere) prima di impostare lo stato su Consegnato.';
+
+export function hasValidImeiOrSerialForDelivery(imeiOrSerial?: string | null): boolean {
+  return typeof imeiOrSerial === 'string' && imeiOrSerial.trim().length >= 1;
+}
+
+export function canTransitionRepairToStatus(
+  repair: Pick<RepairTicket, 'imeiOrSerial'>,
+  nextStatus: Pick<StatusConfig, 'id' | 'label'> | string | null | undefined
+): { allowed: true } | { allowed: false; reason: string } {
+  if (
+    isDeliveredRepairStatus(nextStatus) &&
+    !hasValidImeiOrSerialForDelivery(repair.imeiOrSerial)
+  ) {
+    return { allowed: false, reason: DELIVERED_IMEI_REQUIRED_ERROR };
+  }
+  return { allowed: true };
+}
+
+/**
+ * Computes the delivery total shown on the Ricevuta di consegna ("Totale da pagare").
+ */
+export function getDeliveryHandoverTotal(
+  repair: Pick<RepairTicket, 'costItems' | 'repairDiscount' | 'depositAmount'>
+): number {
+  const billing = calculateRepairBillingSummary(
+    repair.costItems ?? [],
+    repair.repairDiscount,
+    repair.depositAmount
+  );
+  return billing.totalToPay;
+}
+
+/**
+ * Determines whether clicking "Consegna" should execute the delivery receipt print step first.
+ * If the delivery total is 0, printing is skipped and the repair moves directly to "Consegnato".
+ */
+export function shouldPrintDeliveryReceiptOnHandover(
+  repair: Pick<RepairTicket, 'costItems' | 'repairDiscount' | 'depositAmount'>
+): boolean {
+  return getDeliveryHandoverTotal(repair) > 0;
+}
+
+export const READY_REPAIR_STATUS_ID = 'pronto';
+
+export function isReadyRepairStatus(
+  status?: Pick<StatusConfig, 'id' | 'label'> | string | null
+): boolean {
+  if (!status) return false;
+  if (typeof status === 'string') {
+    const normalized = status.trim().toLowerCase().replace(/\s+/g, ' ');
+    return (
+      normalized === READY_REPAIR_STATUS_ID ||
+      normalized === 'pronto' ||
+      normalized === 'riparato' ||
+      normalized.startsWith('pronto ')
+    );
+  }
+  const idLower = (status.id || '').trim().toLowerCase();
+  const labelLower = (status.label || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return (
+    idLower === READY_REPAIR_STATUS_ID ||
+    labelLower === 'pronto' ||
+    labelLower === 'riparato' ||
+    labelLower.startsWith('pronto ')
+  );
+}
+
+export function shouldSuggestWhatsAppForStatus(
+  status?: Pick<StatusConfig, 'id' | 'label'> | string | null
+): boolean {
+  if (!status) return false;
+  return isReadyRepairStatus(status);
+}
+
+export function isWaitingRepairStatus(
+  status?: Pick<StatusConfig, 'id' | 'label'> | string | null
+): boolean {
+  if (!status) return false;
+  if (typeof status === 'string') {
+    const norm = status.trim().toLowerCase();
+    return norm === 'attesa' || norm === 'in_attesa' || norm === 'in attesa';
+  }
+  const idNorm = (status.id || '').trim().toLowerCase();
+  const labelNorm = (status.label || '').trim().toLowerCase();
+  return idNorm === 'attesa' || idNorm === 'in_attesa' || labelNorm === 'in attesa';
+}
+
+export function isInProgressRepairStatus(
+  status?: Pick<StatusConfig, 'id' | 'label'> | string | null
+): boolean {
+  if (!status) return false;
+  if (typeof status === 'string') {
+    const norm = status.trim().toLowerCase();
+    return norm === 'lavorazione' || norm === 'in_lavorazione' || norm === 'in lavorazione';
+  }
+  const idNorm = (status.id || '').trim().toLowerCase();
+  const labelNorm = (status.label || '').trim().toLowerCase();
+  return (
+    idNorm === 'lavorazione' ||
+    idNorm === 'in_lavorazione' ||
+    labelNorm === 'in lavorazione' ||
+    labelNorm === 'lavorazione'
+  );
+}
+
+/**
+ * Returns true for statuses that automatically remove any active "Sollecita" alert:
+ * In lavorazione, Riparato (Pronto), Non riparato (KO), or Consegnato.
+ */
+export function isSollecitoClearingStatus(
+  status?: Pick<StatusConfig, 'id' | 'label'> | string | null
+): boolean {
+  if (!status) return false;
+  return (
+    isInProgressRepairStatus(status) ||
+    isReadyRepairStatus(status) ||
+    isKoRepairStatus(status) ||
+    isDeliveredRepairStatus(status)
+  );
+}
+
+/**
+ * Returns true when a status transition must clear any active "Sollecita" alert:
+ * either transitioning to In lavorazione / Riparato / Non riparato / Consegnato,
+ * or transitioning out of "In Attesa" to any other status.
+ */
+export function shouldClearUrgentOnStatusChange(
+  previousStatusId: string | null | undefined,
+  nextStatus: Pick<StatusConfig, 'id' | 'label'>,
+  statuses: StatusConfig[] = []
+): boolean {
+  if (!previousStatusId || previousStatusId === nextStatus.id) return false;
+  if (isSollecitoClearingStatus(nextStatus)) return true;
+  const prevConfig = statuses.find((s) => s.id === previousStatusId) ?? previousStatusId;
+  return isWaitingRepairStatus(prevConfig) && !isWaitingRepairStatus(nextStatus);
+}
+
 export function buildStatusChangeRepairUpdate(
   repair: RepairTicket,
   nextStatus: Pick<StatusConfig, 'id' | 'label'>,
@@ -1524,6 +1998,7 @@ export function buildStatusChangeRepairUpdate(
   const prevStatusLabel =
     statuses.find((s) => s.id === repair.statusId)?.label || repair.statusId;
   const existingLog = getEffectiveOperationLog(repair, statuses);
+  const clearUrgent = shouldClearUrgentOnStatusChange(repair.statusId, nextStatus, statuses);
   const newEntry: OperationLogEntry = {
     id: `op_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     type: 'stato',
@@ -1535,6 +2010,9 @@ export function buildStatusChangeRepairUpdate(
   return {
     ...repair,
     statusId: nextStatus.id,
+    ...(clearUrgent ? { urgent: false } : {}),
+    stagnationSollecitoKey: undefined,
+    stagnationReminderAckKey: undefined,
     operationLog: [newEntry, ...existingLog],
   };
 }
@@ -1635,9 +2113,15 @@ export function applyKoDiagnosticFeeToRepair(
     nextLog = [newEntry, ...existingLog];
   }
 
+  const clearUrgent = shouldClearUrgentOnStatusChange(repair.statusId, koStatus, statuses);
+
   return {
     ...repair,
     statusId: koStatus.id,
+    ...(clearUrgent ? { urgent: false } : {}),
+    ...(statusChanged || clearUrgent
+      ? { stagnationSollecitoKey: undefined, stagnationReminderAckKey: undefined }
+      : {}),
     costItems: nextCostItems,
     repairSectionEnabled: cleanFee > 0 ? true : repair.repairSectionEnabled,
     operationLog: nextLog,
@@ -2145,6 +2629,355 @@ export function calculateAutoQuoteCustomerPrice(
   };
 }
 
+export const QUOTE_PURCHASE_VAT_RATE = 22;
+
+export function calculatePurchasePriceWithVat(
+  amountExclVat: number,
+  vatRate = QUOTE_PURCHASE_VAT_RATE
+): number {
+  if (!Number.isFinite(amountExclVat) || amountExclVat <= 0) return 0;
+  const safeVat = Number.isFinite(vatRate) && vatRate >= 0 ? vatRate : QUOTE_PURCHASE_VAT_RATE;
+  return roundCurrency(amountExclVat * (1 + safeVat / 100));
+}
+
+export interface QuotePurchaseVatState {
+  activeField: 'excl' | 'incl' | null;
+  exclDisabled: boolean;
+  inclDisabled: boolean;
+  exclAmount: number;
+  inclAmount: number;
+  effectivePurchasePrice: number;
+  addedVatAmount: number;
+}
+
+/**
+ * Resolves the mutually-exclusive purchase price fields in Nuovo Preventivo:
+ * - "Acquisto IVA esclusa": automatically computes value + 22% VAT and disables "Acquisto IVA inclusa".
+ * - "Acquisto IVA inclusa": uses the entered amount directly and disables "Acquisto IVA esclusa".
+ * - When both are 0, both fields are enabled.
+ */
+export function resolveQuotePurchaseVatState(
+  exclAmountRaw: number,
+  inclAmountRaw: number,
+  vatRate = QUOTE_PURCHASE_VAT_RATE
+): QuotePurchaseVatState {
+  const exclAmount =
+    Number.isFinite(exclAmountRaw) && exclAmountRaw > 0 ? roundCurrency(exclAmountRaw) : 0;
+  const inclAmount =
+    Number.isFinite(inclAmountRaw) && inclAmountRaw > 0 ? roundCurrency(inclAmountRaw) : 0;
+
+  if (exclAmount > 0) {
+    const effectivePurchasePrice = calculatePurchasePriceWithVat(exclAmount, vatRate);
+    return {
+      activeField: 'excl',
+      exclDisabled: false,
+      inclDisabled: true,
+      exclAmount,
+      inclAmount: 0,
+      effectivePurchasePrice,
+      addedVatAmount: roundCurrency(effectivePurchasePrice - exclAmount),
+    };
+  }
+
+  if (inclAmount > 0) {
+    return {
+      activeField: 'incl',
+      exclDisabled: true,
+      inclDisabled: false,
+      exclAmount: 0,
+      inclAmount,
+      effectivePurchasePrice: inclAmount,
+      addedVatAmount: 0,
+    };
+  }
+
+  return {
+    activeField: null,
+    exclDisabled: false,
+    inclDisabled: false,
+    exclAmount: 0,
+    inclAmount: 0,
+    effectivePurchasePrice: 0,
+    addedVatAmount: 0,
+  };
+}
+
+export function getInitialQuotePurchaseFields(
+  spare?: Pick<SparePart, 'purchasePrice' | 'purchasePriceVatMode' | 'purchasePriceExclVat'> | null
+): { exclAmount: number; inclAmount: number } {
+  if (!spare) return { exclAmount: 0, inclAmount: 0 };
+  if (
+    spare.purchasePriceVatMode === 'excl' &&
+    typeof spare.purchasePriceExclVat === 'number' &&
+    Number.isFinite(spare.purchasePriceExclVat) &&
+    spare.purchasePriceExclVat > 0
+  ) {
+    return {
+      exclAmount: roundCurrency(spare.purchasePriceExclVat),
+      inclAmount: 0,
+    };
+  }
+  if (
+    typeof spare.purchasePrice === 'number' &&
+    Number.isFinite(spare.purchasePrice) &&
+    spare.purchasePrice > 0
+  ) {
+    return {
+      exclAmount: 0,
+      inclAmount: roundCurrency(spare.purchasePrice),
+    };
+  }
+  return { exclAmount: 0, inclAmount: 0 };
+}
+
+export type QuoteSpareAvailability = 'disponibile' | 'da_ordinare';
+
+export interface QuoteLineItem {
+  id?: string;
+  category: string;
+  brand: string;
+  model: string;
+  quality?: string;
+  quantity: number;
+  unitPrice: number;
+  availability?: QuoteSpareAvailability;
+  expectedArrivalDate?: string;
+}
+
+/**
+ * Formats spare availability and expected arrival time in clear Italian for
+ * WhatsApp quote summaries and PDF documents.
+ */
+export function formatQuoteSpareAvailability(
+  availability?: QuoteSpareAvailability | '',
+  expectedArrivalDate?: string,
+  todayIso = getItalianDateInputValue(new Date())
+): string {
+  if (availability === 'disponibile') {
+    return 'Ricambio disponibile in sede';
+  }
+  if (availability === 'da_ordinare') {
+    const cleanDate = (expectedArrivalDate || '').trim();
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(cleanDate);
+    if (!match) {
+      return 'Ricambio da ordinare';
+    }
+    const italianDate = `${match[3]}/${match[2]}/${match[1]}`;
+    const diffDays = diffItalianCalendarDays(todayIso, cleanDate);
+    if (diffDays === 0) {
+      return `Ricambio da ordinare — arrivo previsto oggi (${italianDate})`;
+    }
+    if (diffDays === 1) {
+      return `Ricambio da ordinare — arrivo previsto in 1 giorno (${italianDate})`;
+    }
+    if (diffDays > 1) {
+      return `Ricambio da ordinare — arrivo previsto in ${diffDays} giorni (${italianDate})`;
+    }
+    return `Ricambio da ordinare — arrivo previsto il ${italianDate}`;
+  }
+  return '';
+}
+
+export type QuoteDiscountType = 'percent' | 'fixed';
+
+export interface QuoteDiscount {
+  type: QuoteDiscountType;
+  value: number;
+}
+
+export interface QuotePricingSummary {
+  items: Array<QuoteLineItem & { lineTotal: number }>;
+  subtotal: number;
+  discountAmount: number;
+  finalTotal: number;
+  discountLabel: string;
+}
+
+export function calculateQuotePricingSummary(
+  items: QuoteLineItem[],
+  discount?: QuoteDiscount | null
+): QuotePricingSummary {
+  const normalizedItems = items.map((item) => {
+    const qty =
+      typeof item.quantity === 'number' && Number.isFinite(item.quantity) && item.quantity > 0
+        ? Math.max(1, Math.round(item.quantity))
+        : 1;
+    const unit =
+      typeof item.unitPrice === 'number' && Number.isFinite(item.unitPrice) && item.unitPrice > 0
+        ? roundCurrency(item.unitPrice)
+        : 0;
+    return {
+      ...item,
+      quantity: qty,
+      unitPrice: unit,
+      lineTotal: roundCurrency(qty * unit),
+    };
+  });
+
+  const subtotal = roundCurrency(
+    normalizedItems.reduce((sum, item) => sum + item.lineTotal, 0)
+  );
+
+  let discountAmount = 0;
+  let discountLabel = '';
+  if (discount && typeof discount.value === 'number' && Number.isFinite(discount.value) && discount.value > 0) {
+    if (discount.type === 'percent') {
+      const pct = Math.min(100, Math.max(0, roundCurrency(discount.value)));
+      discountAmount = roundCurrency(Math.min(subtotal, (subtotal * pct) / 100));
+      const pctText = pct % 1 === 0 ? String(pct) : pct.toFixed(2).replace('.', ',');
+      discountLabel = `Sconto ${pctText}%`;
+    } else {
+      const fixed = roundCurrency(Math.max(0, discount.value));
+      discountAmount = roundCurrency(Math.min(subtotal, fixed));
+      discountLabel = 'Sconto';
+    }
+  }
+
+  const finalTotal = roundCurrency(Math.max(0, subtotal - discountAmount));
+
+  return {
+    items: normalizedItems,
+    subtotal,
+    discountAmount,
+    finalTotal,
+    discountLabel,
+  };
+}
+
+export interface QuoteWhatsAppMessageInput {
+  shopName: string;
+  shopPhone?: string;
+  customerName?: string;
+  category?: string;
+  brand?: string;
+  model?: string;
+  quality?: string;
+  customerPrice?: number;
+  availability?: QuoteSpareAvailability;
+  expectedArrivalDate?: string;
+  items?: QuoteLineItem[];
+  discount?: QuoteDiscount | null;
+  validityDays?: number;
+  notes?: string;
+  todayIso?: string;
+}
+
+/**
+ * Builds a clean, editable Italian WhatsApp message for sending a repair quote
+ * (single or multi-item, with optional discount) alongside the generated PDF summary.
+ */
+export function buildQuoteWhatsAppMessage(input: QuoteWhatsAppMessageInput): string {
+  const shop = (input.shopName || 'il nostro centro assistenza').trim();
+  const greeting = input.customerName?.trim()
+    ? `Gentile ${input.customerName.trim()},`
+    : 'Buongiorno,';
+  const validity =
+    typeof input.validityDays === 'number' && Number.isFinite(input.validityDays) && input.validityDays > 0
+      ? Math.round(input.validityDays)
+      : 15;
+  const todayIso = input.todayIso || getItalianDateInputValue(new Date());
+
+  const lines: string[] = [
+    greeting,
+    `le inviamo il preventivo richiesto da ${shop}:`,
+    '',
+  ];
+
+  const hasExplicitItems = Array.isArray(input.items) && input.items.length > 0;
+  const pricing = hasExplicitItems
+    ? calculateQuotePricingSummary(input.items!, input.discount)
+    : calculateQuotePricingSummary(
+        [
+          {
+            category: input.category || '',
+            brand: input.brand || '',
+            model: input.model || '',
+            quality: input.quality || '',
+            quantity: 1,
+            unitPrice:
+              typeof input.customerPrice === 'number' &&
+              Number.isFinite(input.customerPrice) &&
+              input.customerPrice > 0
+                ? roundCurrency(input.customerPrice)
+                : 0,
+            ...(input.availability ? { availability: input.availability } : {}),
+            ...(input.expectedArrivalDate ? { expectedArrivalDate: input.expectedArrivalDate } : {}),
+          },
+        ],
+        input.discount
+      );
+
+  const isMultiLine =
+    pricing.items.length > 1 || (pricing.items.length === 1 && pricing.items[0].quantity > 1);
+
+  if (isMultiLine) {
+    lines.push('Riepilogo ricambi / interventi:');
+    for (const item of pricing.items) {
+      const dev = [item.brand?.trim(), item.model?.trim()].filter(Boolean).join(' ');
+      const desc = [item.category?.trim(), dev].filter(Boolean).join(' ');
+      const qual = item.quality?.trim() ? ` (${item.quality.trim()})` : '';
+      const pricePart =
+        item.quantity > 1
+          ? `${formatEuro(item.unitPrice)}/cad → ${formatEuro(item.lineTotal)}`
+          : formatEuro(item.unitPrice);
+      const availabilityText = formatQuoteSpareAvailability(
+        item.availability,
+        item.expectedArrivalDate,
+        todayIso
+      );
+      lines.push(
+        `• ${item.quantity}× ${desc || 'Ricambio'}${qual} — ${pricePart}${
+          availabilityText ? ` · ${availabilityText}` : ''
+        }`
+      );
+    }
+    lines.push('');
+    if (pricing.discountAmount > 0) {
+      lines.push(`• Subtotale: ${formatEuro(pricing.subtotal)}`);
+      lines.push(`• ${pricing.discountLabel}: -${formatEuro(pricing.discountAmount)}`);
+    }
+    lines.push(`• Totale complessivo (IVA inclusa): ${formatEuro(pricing.finalTotal)}`);
+  } else {
+    const single = pricing.items[0];
+    const device = [single?.brand?.trim(), single?.model?.trim()].filter(Boolean).join(' ');
+    const category = (single?.category || '').trim();
+    const quality = (single?.quality || '').trim();
+    const availabilityText = formatQuoteSpareAvailability(
+      single?.availability ?? input.availability,
+      single?.expectedArrivalDate ?? input.expectedArrivalDate,
+      todayIso
+    );
+    if (device) lines.push(`• Dispositivo: ${device}`);
+    if (category) lines.push(`• Intervento / Ricambio: ${category}`);
+    if (quality) lines.push(`• Qualità ricambio: ${quality}`);
+    if (availabilityText) lines.push(`• Disponibilità: ${availabilityText}`);
+    if (pricing.discountAmount > 0) {
+      lines.push(`• Importo listino: ${formatEuro(pricing.subtotal)}`);
+      lines.push(`• ${pricing.discountLabel}: -${formatEuro(pricing.discountAmount)}`);
+    }
+    lines.push(`• Totale preventivo (IVA inclusa): ${formatEuro(pricing.finalTotal)}`);
+  }
+
+  lines.push(`• Validità preventivo: ${validity} giorni`);
+
+  if (input.notes?.trim()) {
+    lines.push('');
+    lines.push(`Note: ${input.notes.trim()}`);
+  }
+
+  lines.push('');
+  lines.push('In allegato trova il PDF riepilogativo del preventivo.');
+  lines.push('Per confermare o richiedere informazioni risponda pure a questo messaggio.');
+
+  if (input.shopPhone?.trim()) {
+    lines.push(`${shop} · Tel. ${input.shopPhone.trim()}`);
+  } else {
+    lines.push(`Grazie, ${shop}.`);
+  }
+
+  return lines.join('\n');
+}
+
 export type CustomerDuplicateReason = 'name' | 'phone';
 
 export interface CustomerDuplicateGroup {
@@ -2567,8 +3400,10 @@ export function buildDuplicatedRepairPayload(
     reportedIssue: source.reportedIssue || '',
     entryDate: todayIso,
     estimatedDeliveryDate: source.estimatedDeliveryDate || '',
+    quoteDescription: source.quoteDescription || '',
     quoteAmount: source.quoteAmount,
     quoteConfirmed: Boolean(source.quoteConfirmed),
+    quoteRejected: Boolean(source.quoteRejected) && !Boolean(source.quoteConfirmed),
     depositAmount: source.depositAmount,
     warranty90Days: Boolean(source.warranty90Days),
     warrantyPurchase: Boolean(source.warrantyPurchase),
@@ -2648,8 +3483,9 @@ export function toSentenceCaseText(value: string): string {
 }
 
 export function isValidPngSignatureDataUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  if (SAFE_INTERNAL_PNG_MEDIA_URL_REGEX.test(value.trim())) return true;
   return (
-    typeof value === 'string' &&
     value.length >= 100 &&
     value.length <= 2_000_000 &&
     VALID_PNG_SIGNATURE_DATA_URL_REGEX.test(value)
@@ -2820,6 +3656,85 @@ export function partitionExpiredCompletedAppointments(
   return { active, expiredIds };
 }
 
+export const COMPLETED_REMINDER_RETENTION_MINUTES = 120;
+export const COMPLETED_REMINDER_RETENTION_MS =
+  COMPLETED_REMINDER_RETENTION_MINUTES * 60 * 1000;
+
+export function isCompletedReminderExpired(
+  reminder: Pick<Reminder, 'status' | 'completedAt' | 'updatedAt' | 'createdAt'>,
+  nowMs = Date.now()
+): boolean {
+  if (reminder.status !== 'completato') return false;
+  const referenceIso = reminder.completedAt || reminder.updatedAt || reminder.createdAt;
+  if (!referenceIso) return false;
+  const completedMs = Date.parse(referenceIso);
+  if (!Number.isFinite(completedMs)) return false;
+  return nowMs - completedMs >= COMPLETED_REMINDER_RETENTION_MS;
+}
+
+export function partitionExpiredCompletedReminders(
+  reminders: Reminder[],
+  nowMs = Date.now()
+): { active: Reminder[]; expiredIds: string[] } {
+  const active: Reminder[] = [];
+  const expiredIds: string[] = [];
+  for (const item of reminders) {
+    if (isCompletedReminderExpired(item, nowMs)) {
+      expiredIds.push(item.id);
+    } else {
+      active.push(item);
+    }
+  }
+  return { active, expiredIds };
+}
+
+export function getReminderAutoDeleteRemainingMinutes(
+  reminder: Pick<Reminder, 'status' | 'completedAt' | 'updatedAt' | 'createdAt'>,
+  nowMs = Date.now()
+): number | null {
+  if (reminder.status !== 'completato') return null;
+  const referenceIso = reminder.completedAt || reminder.updatedAt || reminder.createdAt;
+  if (!referenceIso) return null;
+  const completedMs = Date.parse(referenceIso);
+  if (!Number.isFinite(completedMs)) return null;
+  const remainingMs = COMPLETED_REMINDER_RETENTION_MS - (nowMs - completedMs);
+  if (remainingMs <= 0) return 0;
+  return Math.ceil(remainingMs / 60000);
+}
+
+export function sortAndFilterReminders(
+  reminders: Reminder[],
+  options?: { query?: string; statusFilter?: 'all' | 'attivo' | 'completato' }
+): Reminder[] {
+  const q = (options?.query || '').trim().toLocaleLowerCase('it-IT');
+  const statusFilter = options?.statusFilter || 'all';
+
+  return [...reminders]
+    .filter((item) => {
+      if (statusFilter !== 'all' && item.status !== statusFilter) return false;
+      if (!q) return true;
+      const dateParts = item.date.split('-');
+      const italianDate =
+        dateParts.length === 3 ? `${dateParts[2]}/${dateParts[1]}/${dateParts[0]}` : item.date;
+      const haystack = `${item.date} ${italianDate} ${item.customerName} ${item.phone} ${item.activity}`
+        .toLocaleLowerCase('it-IT');
+      return haystack.includes(q);
+    })
+    .sort((a, b) => {
+      if (a.status !== b.status) {
+        return a.status === 'attivo' ? -1 : 1;
+      }
+      if (a.status === 'attivo') {
+        const dateCmp = (a.date || '').localeCompare(b.date || '');
+        if (dateCmp !== 0) return dateCmp;
+        return (b.createdAt || '').localeCompare(a.createdAt || '');
+      }
+      const aDone = a.completedAt || a.updatedAt || '';
+      const bDone = b.completedAt || b.updatedAt || '';
+      return bDone.localeCompare(aDone);
+    });
+}
+
 export function buildAppointmentReminderWhatsAppMessage(
   appointment: Pick<Appointment, 'customerName' | 'date' | 'timeSlot' | 'deviceModel' | 'reason'>,
   shopName: string
@@ -2864,7 +3779,13 @@ export function formatCustomerDirectoryDisplayName(
 
 export function findCustomerForAppointment(
   customers: Customer[],
-  input: { customerId?: string; customerName?: string; phone?: string }
+  input: {
+    customerId?: string;
+    customerName?: string;
+    customerFirstName?: string;
+    customerLastName?: string;
+    phone?: string;
+  }
 ): Customer | undefined {
   const targetId = (input.customerId || '').trim();
   if (targetId) {
@@ -2872,11 +3793,23 @@ export function findCustomerForAppointment(
     if (byId) return byId;
   }
 
-  const normName = normalizePersonNamePart(input.customerName);
+  const targetFirst = normalizePersonNamePart(input.customerFirstName);
+  const targetLast = normalizePersonNamePart(input.customerLastName);
+  const composedInputName = composeCounterOrderCustomerName(
+    input.customerFirstName,
+    input.customerLastName,
+    input.customerName
+  );
+  const normName = normalizePersonNamePart(composedInputName);
   if (!normName) return undefined;
 
   const targetPhone = normalizePhoneDigits(input.phone);
   const nameMatches = customers.filter((c) => {
+    const cFirst = normalizePersonNamePart(c.firstName);
+    const cLast = normalizePersonNamePart(c.lastName);
+    if (targetFirst && targetLast && cFirst === targetFirst && cLast === targetLast) {
+      return true;
+    }
     const firstLast = normalizePersonNamePart(`${c.firstName || ''} ${c.lastName || ''}`);
     const lastFirst = normalizePersonNamePart(`${c.lastName || ''} ${c.firstName || ''}`);
     return firstLast === normName || lastFirst === normName;
@@ -2937,12 +3870,20 @@ export function parseDeviceBrandAndModel(
 }
 
 export function buildRepairPrefillFromAppointment(
-  appointment: Pick<Appointment, 'customerId' | 'customerName' | 'phone' | 'deviceModel' | 'reason'>,
+  appointment: Pick<
+    Appointment,
+    'customerId' | 'customerName' | 'customerFirstName' | 'customerLastName' | 'phone' | 'deviceModel' | 'reason'
+  >,
   customers: Customer[],
   knownBrands: string[] = DEFAULT_DEVICE_BRANDS
 ): { prefillCustomer: Partial<Customer>; prefillDevice: RepairDevicePrefill } {
   const matched = findCustomerForAppointment(customers, appointment);
-  const split = splitCustomerFullName(appointment.customerName);
+  const explicitFirst = (appointment.customerFirstName || '').trim();
+  const explicitLast = (appointment.customerLastName || '').trim();
+  const split =
+    explicitFirst || explicitLast
+      ? { firstName: explicitFirst, lastName: explicitLast }
+      : splitCustomerFullName(appointment.customerName);
 
   const prefillCustomer: Partial<Customer> = matched
     ? {
@@ -2976,11 +3917,87 @@ export const DELIVERED_ORDER_RETENTION_HOURS = 24;
 export const DELIVERED_ORDER_RETENTION_MS =
   DELIVERED_ORDER_RETENTION_HOURS * 60 * 60 * 1000;
 
+/**
+ * Only counter accessory orders ("Ordini al banco") can transition to "consegnato"
+ * (and subsequently auto-purge after 24h). Laboratory / quote spare parts
+ * ("Ricambio · Preventivi" / "Ordini laboratorio") stop at "disponibile" ("Segna arrivato")
+ * so they remain permanently preserved in the Preventivi catalog.
+ */
+export function canOrderTransitionToDelivered(
+  spare: Partial<Pick<SparePart, 'itemType' | 'category'>>
+): boolean {
+  return isAccessoryOrder({ itemType: spare.itemType, category: spare.category ?? '' });
+}
+
+/**
+ * Normalizes a spare part order status for its item type: laboratory/quote spare parts
+ * cannot be assigned "consegnato" and are capped at "disponibile" ("Arrivato / Pronto").
+ */
+export function sanitizeSpareStatusForItemType(
+  status: SparePart['status'],
+  itemType?: SparePart['itemType'],
+  category?: string
+): SparePart['status'] {
+  if (status === 'consegnato' && !canOrderTransitionToDelivered({ itemType, category })) {
+    return 'disponibile';
+  }
+  return status;
+}
+
+/**
+ * Determines whether a SparePart record should appear in the "Ordini ricambi e accessori" list.
+ * - Counter accessory orders ("Ordini al banco") remain visible across all statuses (including
+ *   "disponibile" for customer pickup and "consegnato" until auto-purge).
+ * - Laboratory / Preventivi spare parts ("ricambio") are removed from the orders list as soon
+ *   as they become "disponibile", while staying permanently available in the Preventivi catalog.
+ */
+export function isVisibleInOrdersList(
+  spare: Partial<Pick<SparePart, 'itemType' | 'category' | 'status'>>
+): boolean {
+  if (isAccessoryOrder({ itemType: spare.itemType, category: spare.category ?? '' })) {
+    return true;
+  }
+  return spare.status !== 'disponibile';
+}
+
+export interface OrdersSidebarCounts {
+  daOrdinare: number;
+  ordinati: number;
+  arrivati: number;
+}
+
+/**
+ * Computes the three status counts shown on the sidebar "Ordini" button
+ * (matching the items visible in the Ordini section):
+ * - daOrdinare: lab spares + counter accessories in "da_ordinare"
+ * - ordinati: lab spares + counter accessories in "ordinato"
+ * - arrivati: visible arrived orders ("disponibile", i.e. counter orders ready for pickup)
+ */
+export function getOrdersSidebarCounts(
+  spares: Array<Partial<Pick<SparePart, 'itemType' | 'category' | 'status'>>>
+): OrdersSidebarCounts {
+  let daOrdinare = 0;
+  let ordinati = 0;
+  let arrivati = 0;
+  for (const spare of spares) {
+    if (!isVisibleInOrdersList(spare)) continue;
+    if (spare.status === 'da_ordinare') {
+      daOrdinare += 1;
+    } else if (spare.status === 'ordinato') {
+      ordinati += 1;
+    } else if (spare.status === 'disponibile') {
+      arrivati += 1;
+    }
+  }
+  return { daOrdinare, ordinati, arrivati };
+}
+
 export function isDeliveredOrderExpired(
-  spare: Pick<SparePart, 'status' | 'deliveredAt' | 'updatedAt' | 'createdAt'>,
+  spare: Pick<SparePart, 'status' | 'deliveredAt' | 'updatedAt' | 'createdAt' | 'itemType' | 'category'>,
   nowMs = Date.now()
 ): boolean {
   if (spare.status !== 'consegnato') return false;
+  if (!canOrderTransitionToDelivered(spare)) return false;
   const referenceIso = spare.deliveredAt || spare.updatedAt || spare.createdAt;
   if (!referenceIso) return false;
   const deliveredMs = Date.parse(referenceIso);
@@ -3078,6 +4095,2674 @@ export function parsePastedEuroPrice(pasted: string): { formatted: string; amoun
   }
 
   return parseAutoDecimalPriceTyping(trimmed);
+}
+
+export type RepairQuoteDecision = 'accepted' | 'rejected' | 'none';
+
+export function getRepairQuoteDecision(
+  repair: Pick<RepairTicket, 'quoteConfirmed' | 'quoteRejected'>
+): RepairQuoteDecision {
+  if (repair.quoteConfirmed) return 'accepted';
+  if (repair.quoteRejected) return 'rejected';
+  return 'none';
+}
+
+export interface RepairUnlockSummary {
+  used: boolean;
+  label: string;
+  tooltip: string;
+}
+
+/**
+ * Determines whether the PIN / Segno section of a repair ticket has any data
+ * (PIN code, Privacy flag, or unlock pattern) and returns a compact label + tooltip.
+ */
+export function getRepairUnlockSummary(
+  repair: Pick<RepairTicket, 'unlockCode' | 'unlockCodePrivacy' | 'unlockPattern'>
+): RepairUnlockSummary {
+  const trimmedPin = (repair.unlockCode || '').trim();
+  const pattern = sanitizeUnlockPattern(repair.unlockPattern);
+  const hasPrivacy = Boolean(repair.unlockCodePrivacy);
+  const hasPin = trimmedPin.length > 0;
+  const hasPattern = pattern.length > 0;
+
+  if (!hasPrivacy && !hasPin && !hasPattern) {
+    return {
+      used: false,
+      label: 'Vuoto',
+      tooltip: 'Sezione PIN / Segno vuota',
+    };
+  }
+
+  if (hasPrivacy) {
+    return {
+      used: true,
+      label: 'Privacy',
+      tooltip: 'Codice di sblocco non fornito dal cliente per privacy',
+    };
+  }
+
+  const patternText = hasPattern ? formatUnlockPattern(pattern) : '';
+
+  if (hasPin && hasPattern) {
+    return {
+      used: true,
+      label: 'PIN + Segno',
+      tooltip: `PIN: ${trimmedPin} · Segno: ${patternText}`,
+    };
+  }
+
+  if (hasPin) {
+    return {
+      used: true,
+      label: `PIN: ${trimmedPin}`,
+      tooltip: `Codice PIN: ${trimmedPin}`,
+    };
+  }
+
+  return {
+    used: true,
+    label: 'Segno',
+    tooltip: `Segno di sblocco: ${patternText}`,
+  };
+}
+
+export type CounterOrderRequiredFieldKey =
+  | 'customerName'
+  | 'customerLastName'
+  | 'customerFirstName'
+  | 'customerPhone'
+  | 'model'
+  | 'price';
+
+export interface CounterOrderValidationResult {
+  valid: boolean;
+  missingKeys: CounterOrderRequiredFieldKey[];
+  missingLabels: string[];
+  errorMessage: string;
+}
+
+/**
+ * Composes the full display name for a counter order from separate Nome and Cognome fields.
+ */
+export function composeCounterOrderCustomerName(
+  firstName?: string,
+  lastName?: string,
+  fallbackName?: string
+): string {
+  const first = (firstName || '').trim();
+  const last = (lastName || '').trim();
+  if (first || last) {
+    return `${first} ${last}`.trim().replace(/\s+/g, ' ');
+  }
+  return (fallbackName || '').trim().replace(/\s+/g, ' ');
+}
+
+/**
+ * Validates required fields for "Nuovo ordine al banco":
+ * Cognome, Nome (or legacy Cliente), Recapito telefonico, Descrizione articolo, Costo tot (> 0).
+ * Acconto (depositAmount) is optional.
+ */
+export function validateCounterOrderDraft(
+  draft: Pick<
+    Partial<SparePart>,
+    | 'customerName'
+    | 'customerLastName'
+    | 'customerFirstName'
+    | 'customerPhone'
+    | 'model'
+    | 'price'
+    | 'depositAmount'
+  >
+): CounterOrderValidationResult {
+  const missingKeys: CounterOrderRequiredFieldKey[] = [];
+  const missingLabels: string[] = [];
+
+  const usesSplitName =
+    draft.customerLastName !== undefined || draft.customerFirstName !== undefined;
+  if (usesSplitName) {
+    if (!(draft.customerLastName || '').trim()) {
+      missingKeys.push('customerLastName');
+      missingLabels.push('Cognome');
+    }
+    if (!(draft.customerFirstName || '').trim()) {
+      missingKeys.push('customerFirstName');
+      missingLabels.push('Nome');
+    }
+  } else if (!(draft.customerName || '').trim()) {
+    missingKeys.push('customerName');
+    missingLabels.push('Cliente');
+  }
+  if (!(draft.customerPhone || '').trim()) {
+    missingKeys.push('customerPhone');
+    missingLabels.push('Recapito');
+  }
+  if (!(draft.model || '').trim()) {
+    missingKeys.push('model');
+    missingLabels.push('Descrizione articolo');
+  }
+  if (!(typeof draft.price === 'number' && Number.isFinite(draft.price) && draft.price > 0)) {
+    missingKeys.push('price');
+    missingLabels.push('Costo tot');
+  }
+
+  return {
+    valid: missingKeys.length === 0,
+    missingKeys,
+    missingLabels,
+    errorMessage:
+      missingLabels.length > 0
+        ? `Compila i campi obbligatori: ${missingLabels.join(', ')}.`
+        : '',
+  };
+}
+
+export const DEFAULT_DELIVERED_ACCESSORIES = 'Nessuno';
+
+export function isDefaultDeliveredAccessories(value?: string | null): boolean {
+  const trimmed = (value || '').trim();
+  return !trimmed || trimmed.toLowerCase() === DEFAULT_DELIVERED_ACCESSORIES.toLowerCase();
+}
+
+export function normalizeImeiSerialForLookup(value?: string | null): string {
+  return (value || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+}
+
+function getRepairSortTimestamp(repair: Pick<RepairTicket, 'createdAt' | 'updatedAt'>): number {
+  const created = Date.parse(repair.createdAt || '');
+  if (Number.isFinite(created)) return created;
+  const updated = Date.parse(repair.updatedAt || '');
+  return Number.isFinite(updated) ? updated : 0;
+}
+
+/**
+ * Returns all OTHER repairs belonging to the same customer as `currentRepair`,
+ * matched by customerId, normalized phone/phone2 (>= 6 digits), or exact
+ * normalized lastName + firstName, sorted newest first.
+ */
+export function findRelatedCustomerRepairs(
+  currentRepair: Pick<
+    RepairTicket,
+    'id' | 'customerId' | 'customerLastName' | 'customerFirstName' | 'customerPhone' | 'customerPhone2'
+  > | null,
+  allRepairs: RepairTicket[]
+): RepairTicket[] {
+  if (!currentRepair) return [];
+
+  const currentCustomerId = (currentRepair.customerId || '').trim();
+  const currentPhones = new Set<string>();
+  for (const rawPhone of [currentRepair.customerPhone, currentRepair.customerPhone2]) {
+    const digits = normalizePhoneDigits(rawPhone || '');
+    if (digits.length >= 6) {
+      currentPhones.add(digits);
+    }
+  }
+  const currentLast = normalizePersonNamePart(currentRepair.customerLastName || '');
+  const currentFirst = normalizePersonNamePart(currentRepair.customerFirstName || '');
+  const hasFullName = Boolean(currentLast && currentFirst);
+
+  if (!currentCustomerId && currentPhones.size === 0 && !hasFullName) {
+    return [];
+  }
+
+  return allRepairs
+    .filter((candidate) => {
+      if (!candidate || candidate.id === currentRepair.id) return false;
+
+      if (currentCustomerId && (candidate.customerId || '').trim() === currentCustomerId) {
+        return true;
+      }
+
+      if (currentPhones.size > 0) {
+        const candPhone1 = normalizePhoneDigits(candidate.customerPhone || '');
+        const candPhone2 = normalizePhoneDigits(candidate.customerPhone2 || '');
+        if (
+          (candPhone1.length >= 6 && currentPhones.has(candPhone1)) ||
+          (candPhone2.length >= 6 && currentPhones.has(candPhone2))
+        ) {
+          return true;
+        }
+      }
+
+      if (hasFullName) {
+        const candLast = normalizePersonNamePart(candidate.customerLastName || '');
+        const candFirst = normalizePersonNamePart(candidate.customerFirstName || '');
+        if (candLast === currentLast && candFirst === currentFirst) {
+          return true;
+        }
+      }
+
+      return false;
+    })
+    .sort((a, b) => getRepairSortTimestamp(b) - getRepairSortTimestamp(a));
+}
+
+/**
+ * Returns all OTHER repairs sharing the same normalized IMEI or serial number
+ * as `currentRepair` (minimum 4 alphanumeric characters), regardless of customer,
+ * sorted newest first.
+ */
+export function findRelatedDeviceRepairsByImei(
+  currentRepair: Pick<RepairTicket, 'id' | 'imeiOrSerial'> | null,
+  allRepairs: RepairTicket[]
+): RepairTicket[] {
+  if (!currentRepair) return [];
+  const targetImei = normalizeImeiSerialForLookup(currentRepair.imeiOrSerial);
+  if (targetImei.length < 4) return [];
+
+  return allRepairs
+    .filter((candidate) => {
+      if (!candidate || candidate.id === currentRepair.id) return false;
+      const candImei = normalizeImeiSerialForLookup(candidate.imeiOrSerial);
+      return candImei.length >= 4 && candImei === targetImei;
+    })
+    .sort((a, b) => getRepairSortTimestamp(b) - getRepairSortTimestamp(a));
+}
+
+/**
+ * Formats a photo capture date/time in Italian Europe/Rome timezone as "DD/MM/YYYY HH:mm".
+ */
+export function formatPhotoCaptureTimestamp(
+  input?: Date | string | number | null,
+  fallbackNow: Date = new Date()
+): string {
+  let date: Date;
+  if (input instanceof Date) {
+    date = input;
+  } else if (typeof input === 'number' && Number.isFinite(input) && input > 0) {
+    date = new Date(input);
+  } else if (typeof input === 'string' && input.trim()) {
+    date = new Date(input);
+  } else {
+    date = fallbackNow;
+  }
+
+  if (Number.isNaN(date.getTime())) {
+    date = fallbackNow;
+  }
+
+  try {
+    const parts = new Intl.DateTimeFormat('it-IT', {
+      timeZone: 'Europe/Rome',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(date);
+    const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+    const day = get('day');
+    const month = get('month');
+    const year = get('year');
+    const hour = get('hour');
+    const minute = get('minute');
+    if (day && month && year && hour && minute) {
+      return `${day}/${month}/${year} ${hour}:${minute}`;
+    }
+  } catch {
+    // Fallback below if Intl timeZone is unavailable
+  }
+
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(date.getDate())}/${pad(date.getMonth() + 1)}/${date.getFullYear()} ${pad(
+    date.getHours()
+  )}:${pad(date.getMinutes())}`;
+}
+
+/**
+ * Builds the real-time Italian WhatsApp message proving the aesthetic condition
+ * of the device at acceptance (notes, timestamped photos count, and optional live proof link).
+ */
+export function buildAestheticConditionProofWhatsAppMessage(
+  repair: Pick<
+    RepairTicket,
+    | 'ticketNumber'
+    | 'customerFirstName'
+    | 'customerLastName'
+    | 'brand'
+    | 'model'
+    | 'deviceType'
+    | 'imeiOrSerial'
+    | 'aestheticNotes'
+    | 'checklist'
+    | 'aestheticPhotos'
+  >,
+  shopName: string,
+  options?: {
+    proofUrl?: string;
+    nowDate?: Date;
+  }
+): string {
+  const safeShop = (shopName || 'Centro Assistenza').trim();
+  const customerName = `${repair.customerFirstName || ''} ${repair.customerLastName || ''}`.trim() || 'Cliente';
+  const deviceLabel =
+    [repair.brand, repair.model].filter(Boolean).join(' ').trim() ||
+    (repair.deviceType || '').trim() ||
+    'Dispositivo';
+  const imei = (repair.imeiOrSerial || '').trim();
+  const notes = (
+    typeof repair.aestheticNotes === 'string'
+      ? repair.aestheticNotes
+      : getEffectiveAestheticNotes(repair)
+  ).trim();
+  const photos = repair.aestheticPhotos ?? [];
+  const timestamp = formatPhotoCaptureTimestamp(options?.nowDate ?? new Date());
+
+  const lines: string[] = [
+    `Gentile ${customerName},`,
+    `da ${safeShop} le inviamo la documentazione dello stato del dispositivo al momento della verifica (Scheda ${repair.ticketNumber}).`,
+    `Dispositivo: ${deviceLabel}${imei ? ` · IMEI/Seriale: ${imei}` : ''}`,
+    `Data e ora rilevazione: ${timestamp}`,
+  ];
+
+  if (notes) {
+    lines.push(`Segni o rotture riscontrate: ${notes}`);
+  } else {
+    lines.push('Segni o rotture riscontrate: nessuno segnalato per iscritto.');
+  }
+
+  if (photos.length > 0) {
+    lines.push(
+      photos.length === 1
+        ? 'Foto allegata con data e ora di scatto: 1'
+        : `Foto allegate con data e ora di scatto: ${photos.length}`
+    );
+  }
+
+  const proofUrl = (options?.proofUrl || '').trim();
+  if (proofUrl) {
+    lines.push(`Visualizza la prova fotografica in tempo reale: ${proofUrl}`);
+  }
+
+  lines.push('Restiamo a disposizione per qualsiasi chiarimento.');
+  return lines.join('\n');
+}
+
+export type UniversalSearchCategory =
+  | 'riparazioni'
+  | 'preventivi'
+  | 'ordini_laboratorio'
+  | 'ordini_banco'
+  | 'appuntamenti'
+  | 'promemoria'
+  | 'clienti';
+
+export interface UniversalSearchResult {
+  id: string;
+  entityId: string;
+  category: UniversalSearchCategory;
+  title: string;
+  subtitle: string;
+  badgeLabel?: string;
+  badgeColor?: string;
+  matchedField: string;
+  matchedSnippet: string;
+  score: number;
+  sortTime: number;
+  targetQuery: string;
+  targetDate?: string;
+  linkedRepairId?: string;
+}
+
+export interface UniversalSearchInput {
+  repairs: RepairTicket[];
+  customers: Customer[];
+  spares: SparePart[];
+  appointments: Appointment[];
+  reminders: Reminder[];
+  statuses: StatusConfig[];
+  customerFields?: CustomerFieldConfig[];
+  nowMs?: number;
+}
+
+export interface UniversalSearchResponse {
+  results: UniversalSearchResult[];
+  countsByCategory: Record<UniversalSearchCategory, number>;
+  totalCount: number;
+}
+
+interface SearchableFieldEntry {
+  label: string;
+  value: string;
+  priority: number;
+}
+
+function normalizeSearchText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function formatSearchDateVariants(isoOrDate?: string): string {
+  if (!isoOrDate) return '';
+  const trimmed = isoOrDate.trim();
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
+  if (ymd) {
+    return `${ymd[3]}/${ymd[2]}/${ymd[1]} ${ymd[1]}-${ymd[2]}-${ymd[3]}`;
+  }
+  const d = new Date(trimmed);
+  if (Number.isNaN(d.getTime())) return trimmed;
+  return `${formatPhotoCaptureTimestamp(d)} ${trimmed}`;
+}
+
+function formatIsoDateShortIt(isoDate?: string): string {
+  if (!isoDate) return '';
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(isoDate.trim());
+  if (!m) return isoDate.trim();
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+function buildMatchedSnippet(rawValue: string, queryNorm: string): string {
+  const clean = rawValue.replace(/\s+/g, ' ').trim();
+  if (clean.length <= 72) return clean;
+  const norm = normalizeSearchText(clean);
+  const idx = norm.indexOf(queryNorm);
+  if (idx < 0) return `${clean.slice(0, 69)}…`;
+  const start = Math.max(0, idx - 22);
+  const end = Math.min(clean.length, idx + Math.max(queryNorm.length, 16) + 34);
+  return `${start > 0 ? '…' : ''}${clean.slice(start, end).trim()}${end < clean.length ? '…' : ''}`;
+}
+
+function evaluateFieldEntries(
+  fields: SearchableFieldEntry[],
+  normQuery: string,
+  tokens: string[],
+  normalizedBarcodeQ: string,
+  queryDigits: string
+): { matched: boolean; score: number; matchedField: string; matchedSnippet: string } {
+  const nonEmpty = fields.filter((f) => f.value && f.value.trim().length > 0);
+  if (nonEmpty.length === 0) {
+    return { matched: false, score: 0, matchedField: '', matchedSnippet: '' };
+  }
+
+  const normalizedEntries = nonEmpty.map((f) => ({
+    ...f,
+    norm: normalizeSearchText(f.value),
+    digits: f.value.replace(/\D+/g, ''),
+  }));
+
+  let bestField: (typeof normalizedEntries)[number] | null = null;
+  let bestScore = -1;
+
+  // 1. Check direct phrase / barcode / phone-digits match on individual fields
+  for (const entry of normalizedEntries) {
+    let fieldScore = -1;
+    if (entry.norm === normQuery) {
+      fieldScore = entry.priority + 60;
+    } else if (entry.norm.startsWith(normQuery)) {
+      fieldScore = entry.priority + 35;
+    } else if (entry.norm.includes(normQuery)) {
+      fieldScore = entry.priority + 15;
+    } else if (normalizedBarcodeQ.length > 0 && entry.norm.includes(normalizedBarcodeQ)) {
+      fieldScore = entry.priority + 20;
+    } else if (queryDigits.length >= 4 && entry.digits.includes(queryDigits)) {
+      fieldScore = entry.priority + 12;
+    }
+
+    if (fieldScore > bestScore) {
+      bestScore = fieldScore;
+      bestField = entry;
+    }
+  }
+
+  if (bestField && bestScore >= 0) {
+    return {
+      matched: true,
+      score: bestScore,
+      matchedField: bestField.label,
+      matchedSnippet: buildMatchedSnippet(bestField.value, normQuery),
+    };
+  }
+
+  // 2. Multi-word AND match across all fields combined
+  if (tokens.length > 1) {
+    const combinedNorm = normalizedEntries.map((e) => e.norm).join(' ');
+    const combinedDigits = normalizedEntries.map((e) => e.digits).join(' ');
+    const allTokensMatch = tokens.every((tok) => {
+      const tokDigits = tok.replace(/\D+/g, '');
+      return (
+        combinedNorm.includes(tok) ||
+        (tokDigits.length >= 4 && combinedDigits.includes(tokDigits))
+      );
+    });
+    if (allTokensMatch) {
+      // Pick the highest-priority field matching at least one token (preferring non-trivial tokens)
+      let chosen = normalizedEntries[0];
+      let chosenScore = -1;
+      for (const entry of normalizedEntries) {
+        const hitCount = tokens.filter((t) => entry.norm.includes(t)).length;
+        if (hitCount > 0) {
+          const score = entry.priority + hitCount * 10;
+          if (score > chosenScore) {
+            chosenScore = score;
+            chosen = entry;
+          }
+        }
+      }
+      const firstHitToken = tokens.find((t) => chosen.norm.includes(t)) ?? tokens[0];
+      return {
+        matched: true,
+        score: Math.max(chosenScore, 10),
+        matchedField: chosen.label,
+        matchedSnippet: buildMatchedSnippet(chosen.value, firstHitToken),
+      };
+    }
+  }
+
+  return { matched: false, score: 0, matchedField: '', matchedSnippet: '' };
+}
+
+const SPARE_STATUS_LABELS: Record<SparePartStatus, string> = {
+  da_ordinare: 'Da ordinare',
+  ordinato: 'Ordinato',
+  disponibile: 'Disponibile',
+  non_disponibile: 'Non disponibile',
+  consegnato: 'Consegnato',
+};
+
+const SPARE_STATUS_COLORS: Record<SparePartStatus, string> = {
+  da_ordinare: '#D97706',
+  ordinato: '#2563EB',
+  disponibile: '#059669',
+  non_disponibile: '#DC2626',
+  consegnato: '#475569',
+};
+
+const APPOINTMENT_STATUS_LABELS: Record<AppointmentStatus, string> = {
+  confermato: 'Confermato',
+  in_attesa: 'In attesa',
+  completato: 'Completato',
+  annullato: 'Annullato',
+};
+
+const APPOINTMENT_STATUS_COLORS: Record<AppointmentStatus, string> = {
+  confermato: '#059669',
+  in_attesa: '#D97706',
+  completato: '#2563EB',
+  annullato: '#64748B',
+};
+
+export const DASHBOARD_SEARCH_MIN_CHARS = 3;
+
+/**
+ * Evolved universal dashboard search across ALL fields of loaded repair tickets,
+ * customers (including custom fields), quotes/spares catalog, lab orders,
+ * counter accessory orders, appointments, and active reminders.
+ * Starts searching only once at least DASHBOARD_SEARCH_MIN_CHARS (3) characters are entered.
+ */
+export function searchAllWorkspaceData(
+  input: UniversalSearchInput,
+  rawQuery: string
+): UniversalSearchResponse {
+  const emptyCounts: Record<UniversalSearchCategory, number> = {
+    riparazioni: 0,
+    preventivi: 0,
+    ordini_laboratorio: 0,
+    ordini_banco: 0,
+    appuntamenti: 0,
+    promemoria: 0,
+    clienti: 0,
+  };
+
+  const trimmed = rawQuery.trim();
+  if (trimmed.length < DASHBOARD_SEARCH_MIN_CHARS) {
+    return { results: [], countsByCategory: emptyCounts, totalCount: 0 };
+  }
+
+  const normQuery = normalizeSearchText(trimmed);
+  const tokens = normQuery.split(/\s+/).filter(Boolean);
+  const normalizedBarcodeQ = normalizeTicketBarcodeQuery(trimmed);
+  const canonicalQueryTicket = canonicalAnnualTicketKey(trimmed);
+  const queryDigits = trimmed.replace(/\D+/g, '');
+  const nowMs = input.nowMs ?? Date.now();
+
+  const statusMap = new Map<string, StatusConfig>();
+  for (const st of input.statuses ?? []) {
+    statusMap.set(st.id, st);
+  }
+
+  const customFieldLabelMap = new Map<string, string>();
+  for (const cf of input.customerFields ?? []) {
+    customFieldLabelMap.set(cf.id, cf.label);
+  }
+
+  const results: UniversalSearchResult[] = [];
+
+  // 1. RIPARAZIONI (all 6 riquadri + cronologia)
+  for (const repair of input.repairs ?? []) {
+    const status = statusMap.get(repair.statusId);
+    const ticketNormalized = normalizeTicketBarcodeQuery(repair.ticketNumber);
+    const ticketCanonical = canonicalAnnualTicketKey(repair.ticketNumber) ?? '';
+    const isExactTicket =
+      (canonicalQueryTicket && ticketCanonical === canonicalQueryTicket) ||
+      (normalizedBarcodeQ.length > 0 && ticketNormalized === normalizedBarcodeQ);
+
+    const customerFull = `${repair.customerLastName} ${repair.customerFirstName}`.trim();
+    const deviceLabel =
+      [repair.brand, repair.model].filter(Boolean).join(' ').trim() ||
+      (repair.deviceType || '').trim();
+    const billing = calculateRepairBillingSummary(
+      repair.costItems ?? [],
+      repair.repairDiscount,
+      repair.depositAmount
+    );
+
+    const fields: SearchableFieldEntry[] = [
+      { label: 'Numero scheda', value: repair.ticketNumber, priority: 100 },
+      { label: 'Barcode scheda', value: `${ticketNormalized} ${ticketCanonical}`, priority: 99 },
+      { label: 'Cliente', value: customerFull, priority: 95 },
+      { label: 'Telefono', value: [repair.customerPhone, repair.customerPhone2].filter(Boolean).join(' · '), priority: 94 },
+      { label: 'IMEI / Seriale', value: repair.imeiOrSerial || '', priority: 93 },
+      { label: 'Dispositivo', value: [repair.deviceType, repair.brand, repair.model].filter(Boolean).join(' '), priority: 88 },
+      { label: 'Email cliente', value: repair.customerEmail || '', priority: 84 },
+      { label: 'Guasto segnalato', value: repair.reportedIssue || '', priority: 82 },
+      { label: 'Note riparazione', value: repair.repairNotes || '', priority: 78 },
+      { label: 'Segni o rotture', value: getEffectiveAestheticNotes(repair), priority: 76 },
+      { label: 'Stato', value: status?.label || '', priority: 74 },
+      {
+        label: 'Ricambi / Costi',
+        value: (repair.costItems ?? [])
+          .map((ci) => `${ci.description} (${formatEuro(ci.unitPrice)})`)
+          .join(' · '),
+        priority: 75,
+      },
+      {
+        label: 'Importi / Preventivo',
+        value: [
+          (repair.quoteDescription || '').trim(),
+          typeof repair.quoteAmount === 'number' && repair.quoteAmount > 0
+            ? `Preventivo ${formatEuro(repair.quoteAmount)} ${repair.quoteAmount}`
+            : '',
+          typeof repair.depositAmount === 'number' && repair.depositAmount > 0
+            ? `Acconto ${formatEuro(repair.depositAmount)} ${repair.depositAmount}`
+            : '',
+          billing.totalToPay > 0 ? `Totale ${formatEuro(billing.totalToPay)} ${billing.totalToPay}` : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        priority: 62,
+      },
+      { label: 'Note consegna', value: repair.deliveryNotes || '', priority: 70 },
+      { label: 'Note interne', value: repair.internalNotes || '', priority: 68 },
+      { label: 'Note cliente', value: repair.customerNotes || '', priority: 68 },
+      { label: 'Accessori consegnati', value: repair.deliveredAccessories || '', priority: 66 },
+      { label: 'Codice sblocco', value: repair.unlockCode || '', priority: 64 },
+      {
+        label: 'Segno sblocco',
+        value: repair.unlockPattern?.length ? formatUnlockPattern(repair.unlockPattern) : '',
+        priority: 60,
+      },
+      {
+        label: 'Dispositivo di cortesia',
+        value: [repair.courtesyDeviceDetails, repair.courtesyAccessoriesDetails]
+          .filter(Boolean)
+          .join(' · '),
+        priority: 64,
+      },
+      { label: 'Note allegati', value: repair.attachmentNotes || '', priority: 64 },
+      {
+        label: 'Allegati',
+        value: (repair.attachments ?? []).map((a) => a.name).join(' · '),
+        priority: 63,
+      },
+      {
+        label: 'Foto dispositivo',
+        value: (repair.aestheticPhotos ?? []).map((p) => p.name).join(' · '),
+        priority: 60,
+      },
+      { label: 'Operatore', value: repair.assignedOperator || '', priority: 58 },
+      {
+        label: 'Date scheda',
+        value: [
+          formatSearchDateVariants(repair.entryDate),
+          formatSearchDateVariants(repair.estimatedDeliveryDate),
+          formatSearchDateVariants(repair.createdAt),
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        priority: 56,
+      },
+      {
+        label: 'Garanzia / Urgenza',
+        value: [
+          repair.urgent ? 'Urgente' : '',
+          repair.warranty90Days ? 'Garanzia 90 giorni' : '',
+          repair.warrantyPurchase ? 'Garanzia acquisto' : '',
+          repair.warrantyExternalManagement ? 'Garanzia gestione esterna' : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        priority: 55,
+      },
+      {
+        label: 'Cronologia',
+        value: [
+          ...(repair.statusHistory ?? []).map((h) => `${h.note ?? ''} ${h.operatorName ?? ''}`.trim()),
+          ...(repair.operationLog ?? []).map((l) => `${l.title} ${l.details ?? ''} ${l.operatorName}`.trim()),
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        priority: 48,
+      },
+    ];
+
+    const match = isExactTicket
+      ? {
+          matched: true,
+          score: 250,
+          matchedField: 'Numero scheda',
+          matchedSnippet: repair.ticketNumber,
+        }
+      : evaluateFieldEntries(
+          fields,
+          normQuery,
+          tokens,
+          normalizedBarcodeQ,
+          queryDigits
+        );
+
+    if (match.matched) {
+      results.push({
+        id: `riparazioni:${repair.id}`,
+        entityId: repair.id,
+        category: 'riparazioni',
+        title: `${repair.ticketNumber} · ${customerFull || 'Cliente non indicato'}`,
+        subtitle: [
+          deviceLabel || 'Dispositivo',
+          repair.customerPhone || '',
+          repair.reportedIssue || '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        badgeLabel: status?.label,
+        badgeColor: status?.color,
+        matchedField: match.matchedField,
+        matchedSnippet: match.matchedSnippet,
+        score: match.score,
+        sortTime: Date.parse(repair.updatedAt || repair.createdAt) || 0,
+        targetQuery: repair.ticketNumber,
+        linkedRepairId: repair.id,
+      });
+    }
+  }
+
+  // 2. PREVENTIVI, ORDINI LABORATORIO & ORDINI AL BANCO (SparePart)
+  for (const spare of input.spares ?? []) {
+    const accessory = isAccessoryOrder(spare);
+    const isLabOrder =
+      !accessory &&
+      isVisibleInOrdersList(spare) &&
+      (spare.status === 'da_ordinare' ||
+        spare.status === 'ordinato' ||
+        Boolean(spare.linkedTicketNumber?.trim()) ||
+        Boolean(spare.customerName?.trim()));
+    const category: UniversalSearchCategory = accessory
+      ? 'ordini_banco'
+      : isLabOrder
+        ? 'ordini_laboratorio'
+        : 'preventivi';
+
+    const statusLabel = SPARE_STATUS_LABELS[spare.status] || spare.status;
+    const fields: SearchableFieldEntry[] = [
+      { label: 'Tipologia / Ricambio', value: spare.category || '', priority: 90 },
+      { label: 'Marca e Modello', value: [spare.brand, spare.model].filter(Boolean).join(' '), priority: 89 },
+      { label: 'Qualità', value: spare.quality || '', priority: 78 },
+      { label: 'Cliente', value: spare.customerName || '', priority: 92 },
+      { label: 'Telefono', value: spare.customerPhone || '', priority: 90 },
+      { label: 'Scheda collegata', value: spare.linkedTicketNumber || '', priority: 94 },
+      { label: 'Fornitore', value: spare.supplier || '', priority: 82 },
+      { label: 'Note', value: spare.notes || '', priority: 74 },
+      { label: 'Stato ordine', value: statusLabel, priority: 70 },
+      {
+        label: 'Prezzi',
+        value: [
+          spare.price > 0 ? `${formatEuro(spare.price)} ${spare.price}` : '',
+          typeof spare.purchasePrice === 'number' && spare.purchasePrice > 0
+            ? `Acquisto ${formatEuro(spare.purchasePrice)} ${spare.purchasePrice}`
+            : '',
+          typeof spare.laborCost === 'number' && spare.laborCost > 0
+            ? `Manodopera ${formatEuro(spare.laborCost)} ${spare.laborCost}`
+            : '',
+          typeof spare.depositAmount === 'number' && spare.depositAmount > 0
+            ? `Acconto ${formatEuro(spare.depositAmount)} ${spare.depositAmount}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        priority: 60,
+      },
+      {
+        label: 'Date ordine',
+        value: [
+          formatSearchDateVariants(spare.requestDate),
+          formatSearchDateVariants(spare.deliveryDate),
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        priority: 56,
+      },
+    ];
+
+    const match = evaluateFieldEntries(
+      fields,
+      normQuery,
+      tokens,
+      normalizedBarcodeQ,
+      queryDigits
+    );
+
+    if (match.matched) {
+      const itemTitle = [spare.category, spare.brand, spare.model].filter(Boolean).join(' ').trim();
+      const subtitleParts = [
+        spare.quality || '',
+        spare.customerName || '',
+        spare.linkedTicketNumber ? `Scheda ${spare.linkedTicketNumber}` : '',
+        spare.supplier ? `Fornitore: ${spare.supplier}` : '',
+        spare.price > 0 ? formatEuro(spare.price) : '',
+      ].filter(Boolean);
+
+      results.push({
+        id: `${category}:${spare.id}`,
+        entityId: spare.id,
+        category,
+        title: itemTitle || 'Ricambio / Articolo',
+        subtitle: subtitleParts.join(' · '),
+        badgeLabel: statusLabel,
+        badgeColor: SPARE_STATUS_COLORS[spare.status] || '#64748B',
+        matchedField: match.matchedField,
+        matchedSnippet: match.matchedSnippet,
+        score: match.score - 2,
+        sortTime: Date.parse(spare.updatedAt || spare.createdAt) || 0,
+        targetQuery:
+          spare.linkedTicketNumber?.trim() ||
+          spare.customerName?.trim() ||
+          spare.model?.trim() ||
+          spare.category?.trim() ||
+          trimmed,
+      });
+    }
+  }
+
+  // 3. APPUNTAMENTI
+  for (const apt of input.appointments ?? []) {
+    const statusLabel = APPOINTMENT_STATUS_LABELS[apt.status] || apt.status;
+    const dateLabel = formatIsoDateShortIt(apt.date);
+    const fields: SearchableFieldEntry[] = [
+      { label: 'Cliente appuntamento', value: apt.customerName || '', priority: 92 },
+      { label: 'Telefono', value: apt.phone || '', priority: 90 },
+      { label: 'Dispositivo', value: apt.deviceModel || '', priority: 86 },
+      { label: 'Motivo / Intervento', value: apt.reason || '', priority: 82 },
+      { label: 'Data e fascia oraria', value: `${formatSearchDateVariants(apt.date)} ${apt.timeSlot || ''}`.trim(), priority: 74 },
+      { label: 'Stato appuntamento', value: statusLabel, priority: 66 },
+    ];
+
+    const match = evaluateFieldEntries(
+      fields,
+      normQuery,
+      tokens,
+      normalizedBarcodeQ,
+      queryDigits
+    );
+
+    if (match.matched) {
+      results.push({
+        id: `appuntamenti:${apt.id}`,
+        entityId: apt.id,
+        category: 'appuntamenti',
+        title: `${apt.customerName || 'Appuntamento'}${dateLabel ? ` · ${dateLabel}` : ''}`,
+        subtitle: [apt.timeSlot, apt.deviceModel, apt.reason, apt.phone].filter(Boolean).join(' · '),
+        badgeLabel: statusLabel,
+        badgeColor: APPOINTMENT_STATUS_COLORS[apt.status] || '#64748B',
+        matchedField: match.matchedField,
+        matchedSnippet: match.matchedSnippet,
+        score: match.score - 3,
+        sortTime: Date.parse(apt.updatedAt || apt.createdAt) || 0,
+        targetQuery: apt.customerName || trimmed,
+        targetDate: apt.date,
+        linkedRepairId: apt.linkedRepairId,
+      });
+    }
+  }
+
+  // 4. PROMEMORIA (live, non-expired)
+  for (const rem of input.reminders ?? []) {
+    if (isCompletedReminderExpired(rem, nowMs)) continue;
+    const statusLabel = rem.status === 'completato' ? 'Completato' : 'Da svolgere';
+    const dateLabel = formatIsoDateShortIt(rem.date);
+    const fields: SearchableFieldEntry[] = [
+      { label: 'Attività promemoria', value: rem.activity || '', priority: 92 },
+      { label: 'Cliente promemoria', value: rem.customerName || '', priority: 90 },
+      { label: 'Telefono', value: rem.phone || '', priority: 88 },
+      { label: 'Data promemoria', value: formatSearchDateVariants(rem.date), priority: 74 },
+      { label: 'Stato promemoria', value: statusLabel, priority: 64 },
+    ];
+
+    const match = evaluateFieldEntries(
+      fields,
+      normQuery,
+      tokens,
+      normalizedBarcodeQ,
+      queryDigits
+    );
+
+    if (match.matched) {
+      results.push({
+        id: `promemoria:${rem.id}`,
+        entityId: rem.id,
+        category: 'promemoria',
+        title: `${rem.customerName || 'Promemoria'}${dateLabel ? ` · ${dateLabel}` : ''}`,
+        subtitle: [rem.activity, rem.phone].filter(Boolean).join(' · '),
+        badgeLabel: statusLabel,
+        badgeColor: rem.status === 'completato' ? '#059669' : '#0891B2',
+        matchedField: match.matchedField,
+        matchedSnippet: match.matchedSnippet,
+        score: match.score - 3,
+        sortTime: Date.parse(rem.updatedAt || rem.createdAt) || 0,
+        targetQuery: rem.customerName?.trim() || rem.activity?.trim() || trimmed,
+      });
+    }
+  }
+
+  // 5. RUBRICA CLIENTI (including all custom fields)
+  for (const cust of input.customers ?? []) {
+    const fullName = `${cust.lastName} ${cust.firstName}`.trim() || 'Cliente';
+    const fields: SearchableFieldEntry[] = [
+      { label: 'Rubrica · Cliente', value: fullName, priority: 90 },
+      {
+        label: 'Rubrica · Telefono',
+        value: [cust.phone, cust.phone2].filter(Boolean).join(' · '),
+        priority: 88,
+      },
+      { label: 'Rubrica · Email', value: cust.email || '', priority: 82 },
+      { label: 'Rubrica · Note', value: cust.notes || '', priority: 74 },
+    ];
+
+    if (cust.customFields && typeof cust.customFields === 'object') {
+      for (const [key, val] of Object.entries(cust.customFields)) {
+        if (typeof val === 'string' && val.trim()) {
+          const cfLabel = customFieldLabelMap.get(key) || key;
+          fields.push({
+            label: `Rubrica · ${cfLabel}`,
+            value: val.trim(),
+            priority: 76,
+          });
+        }
+      }
+    }
+
+    const match = evaluateFieldEntries(
+      fields,
+      normQuery,
+      tokens,
+      normalizedBarcodeQ,
+      queryDigits
+    );
+
+    if (match.matched) {
+      results.push({
+        id: `clienti:${cust.id}`,
+        entityId: cust.id,
+        category: 'clienti',
+        title: fullName,
+        subtitle: [cust.phone, cust.phone2, cust.email, cust.notes].filter(Boolean).join(' · '),
+        badgeLabel: 'Rubrica',
+        badgeColor: '#4F46E5',
+        matchedField: match.matchedField,
+        matchedSnippet: match.matchedSnippet,
+        score: match.score - 4,
+        sortTime: Date.parse(cust.updatedAt || cust.createdAt) || 0,
+        targetQuery: fullName || cust.phone || trimmed,
+      });
+    }
+  }
+
+  results.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return b.sortTime - a.sortTime;
+  });
+
+  const countsByCategory: Record<UniversalSearchCategory, number> = { ...emptyCounts };
+  for (const r of results) {
+    countsByCategory[r.category] += 1;
+  }
+
+  return {
+    results,
+    countsByCategory,
+    totalCount: results.length,
+  };
+}
+
+export const EXTERNAL_WARRANTY_FEE_OPTIONS = [19, 29] as const;
+export type ExternalWarrantyFeeOption = (typeof EXTERNAL_WARRANTY_FEE_OPTIONS)[number];
+
+/**
+ * Applies the selected external warranty management fee (19 € or 29 €) to a repair ticket:
+ * enables `warrantyExternalManagement`, writes `quoteAmount`, enables `quoteConfirmed` ("Accettato"),
+ * and clears `quoteRejected`.
+ */
+export function applyExternalWarrantyFeeToRepair(
+  repair: RepairTicket,
+  fee: ExternalWarrantyFeeOption
+): RepairTicket {
+  return {
+    ...repair,
+    warrantyExternalManagement: true,
+    quoteAmount: fee,
+    quoteConfirmed: true,
+    quoteRejected: false,
+  };
+}
+
+export type AcceptanceBoxNumber = 1 | 2 | 3 | 4 | 5 | 6;
+
+export type AcceptanceEnterAction =
+  | { type: 'focus_field'; fieldId: string }
+  | { type: 'advance_tab'; nextTab: AcceptanceBoxNumber }
+  | { type: 'none' };
+
+export const ACCEPTANCE_REQUIRED_FIELDS_BY_TAB: Record<
+  AcceptanceBoxNumber,
+  readonly string[]
+> = {
+  1: ['rep-lastName', 'rep-firstName', 'rep-phone'],
+  2: ['rep-device-type', 'rep-brand', 'rep-model'],
+  3: [],
+  4: [],
+  5: [],
+  6: [],
+};
+
+/**
+ * Decides what pressing Enter inside an acceptance / repair sheet box should do:
+ * 1. Focus the next empty required field after the current element in the active box.
+ * 2. Otherwise wrap to any earlier empty required field in the active box.
+ * 3. If the current element itself is required and still empty, stay on it.
+ * 4. Otherwise (all required fields of the active box are complete), advance to activeTab + 1.
+ */
+export function resolveAcceptanceEnterAction(params: {
+  activeTab: AcceptanceBoxNumber | 'history';
+  currentFieldId: string;
+  followingRequiredIds: readonly string[];
+  requiredFieldValues: Record<string, string>;
+}): AcceptanceEnterAction {
+  const { activeTab, currentFieldId, followingRequiredIds, requiredFieldValues } = params;
+  if (typeof activeTab !== 'number') {
+    return { type: 'none' };
+  }
+
+  const boxRequiredIds = ACCEPTANCE_REQUIRED_FIELDS_BY_TAB[activeTab] ?? [];
+  const isFilled = (id: string) => (requiredFieldValues[id] || '').trim().length > 0;
+
+  const nextFollowingEmpty = followingRequiredIds.find(
+    (id) => boxRequiredIds.includes(id) && !isFilled(id)
+  );
+  if (nextFollowingEmpty) {
+    return { type: 'focus_field', fieldId: nextFollowingEmpty };
+  }
+
+  const earlierEmpty = boxRequiredIds.find((id) => id !== currentFieldId && !isFilled(id));
+  if (earlierEmpty) {
+    return { type: 'focus_field', fieldId: earlierEmpty };
+  }
+
+  if (boxRequiredIds.includes(currentFieldId) && !isFilled(currentFieldId)) {
+    return { type: 'none' };
+  }
+
+  if (activeTab < 6) {
+    return { type: 'advance_tab', nextTab: (activeTab + 1) as AcceptanceBoxNumber };
+  }
+
+  return { type: 'none' };
+}
+
+export type RepairInfoIndicatorId =
+  | 'privacy'
+  | 'aesthetic'
+  | 'courtesy'
+  | 'warranty'
+  | 'deliveryNotes'
+  | 'signature'
+  | 'attachments';
+
+export interface RepairInfoIndicator {
+  id: RepairInfoIndicatorId;
+  label: string;
+  tooltip: string;
+}
+
+/**
+ * Returns the ordered list of active informational flag indicators for a repair ticket
+ * (used in the Lista riparazioni "Info" column).
+ */
+export function getRepairInfoIndicators(
+  repair: Pick<
+    RepairTicket,
+    | 'unlockCodePrivacy'
+    | 'aestheticNotes'
+    | 'checklist'
+    | 'aestheticPhotos'
+    | 'courtesyDeviceDelivered'
+    | 'courtesyDeviceDetails'
+    | 'warranty90Days'
+    | 'warrantyPurchase'
+    | 'warrantyExternalManagement'
+    | 'deliveryNotesEnabled'
+    | 'deliveryNotes'
+    | 'customerSignature'
+    | 'attachments'
+    | 'attachmentNotes'
+  >
+): RepairInfoIndicator[] {
+  const indicators: RepairInfoIndicator[] = [];
+
+  if (repair.unlockCodePrivacy) {
+    indicators.push({
+      id: 'privacy',
+      label: 'Privacy',
+      tooltip: 'Flag privacy attivo (codice di sblocco non richiesto)',
+    });
+  }
+
+  if (hasAestheticDamageOrPhotos(repair)) {
+    const notes = getEffectiveAestheticNotes(repair).trim();
+    const photoCount = repair.aestheticPhotos?.length ?? 0;
+    const parts: string[] = [];
+    if (notes) parts.push(notes);
+    if (photoCount > 0) parts.push(`${photoCount} foto`);
+    indicators.push({
+      id: 'aesthetic',
+      label: 'Segni/rotture',
+      tooltip:
+        parts.length > 0
+          ? `Segni o rotture riscontrate: ${parts.join(' · ')}`
+          : 'Segni o rotture riscontrate',
+    });
+  }
+
+  if (repair.courtesyDeviceDelivered) {
+    const details = (repair.courtesyDeviceDetails || '').trim();
+    indicators.push({
+      id: 'courtesy',
+      label: 'Cortesia',
+      tooltip: details
+        ? `Dispositivo di cortesia consegnato: ${details}`
+        : 'Dispositivo di cortesia consegnato',
+    });
+  }
+
+  const activeWarranties: string[] = [];
+  if (repair.warranty90Days) activeWarranties.push('Garanzia 90gg');
+  if (repair.warrantyPurchase) activeWarranties.push('Garanzia acquisto');
+  if (repair.warrantyExternalManagement) activeWarranties.push('Gestione garanzia ext');
+  if (activeWarranties.length > 0) {
+    indicators.push({
+      id: 'warranty',
+      label: 'Garanzia',
+      tooltip: `Garanzia attiva: ${activeWarranties.join(', ')}`,
+    });
+  }
+
+  if (repair.deliveryNotesEnabled) {
+    const noteText = (repair.deliveryNotes || '').trim();
+    indicators.push({
+      id: 'deliveryNotes',
+      label: 'Note consegna',
+      tooltip: noteText
+        ? `Note per la consegna: ${noteText}`
+        : 'Note per la consegna attive',
+    });
+  }
+
+  if ((repair.customerSignature || '').trim().length > 0) {
+    indicators.push({
+      id: 'signature',
+      label: 'Firma',
+      tooltip: 'Firma cliente acquisita',
+    });
+  }
+
+  const attCount = repair.attachments?.length ?? 0;
+  const attNotes = (repair.attachmentNotes || '').trim();
+  if (attCount > 0 || attNotes.length > 0) {
+    const attParts: string[] = [];
+    if (attCount > 0) attParts.push(`${attCount} ${attCount === 1 ? 'file' : 'file'}`);
+    if (attNotes) attParts.push(attNotes);
+    indicators.push({
+      id: 'attachments',
+      label: 'Allegati',
+      tooltip: `Allegati: ${attParts.join(' · ')}`,
+    });
+  }
+
+  return indicators;
+}
+
+/**
+ * Returns ONLY the calculated "Totale da pagare" from Riquadro 4 (Riparazione e ricambi)
+ * when cost items have been loaded on the repair sheet; returns null when no items exist.
+ */
+export function getRepairCalculatedTotalToPay(
+  repair: Pick<RepairTicket, 'costItems' | 'repairDiscount' | 'depositAmount'>
+): number | null {
+  const items = repair.costItems ?? [];
+  if (items.length === 0) return null;
+  const billing = calculateRepairBillingSummary(
+    items,
+    repair.repairDiscount,
+    repair.depositAmount
+  );
+  return billing.totalToPay;
+}
+
+export type RepairListFieldKey =
+  | 'ticketNumber'
+  | 'acceptanceDate'
+  | 'estimatedDeliveryDate'
+  | 'customer'
+  | 'phone'
+  | 'deviceType'
+  | 'brand'
+  | 'model'
+  | 'unlock'
+  | 'quote'
+  | 'totalToPay'
+  | 'info-privacy'
+  | 'info-aesthetic'
+  | 'info-courtesy'
+  | 'info-warranty'
+  | 'info-deliveryNotes'
+  | 'info-signature'
+  | 'info-attachments';
+
+export interface RepairFieldNavigationTarget {
+  tab: 1 | 2 | 3 | 4 | 5 | 6;
+  elementId?: string;
+}
+
+/**
+ * Maps a clicked column/field in Lista riparazioni directly to the Riquadro and element ID
+ * where that field is entered inside the repair sheet.
+ */
+export function resolveRepairListFieldNavigation(
+  field: RepairListFieldKey,
+  options?: { unlockCodePrivacy?: boolean }
+): RepairFieldNavigationTarget {
+  switch (field) {
+    case 'ticketNumber':
+      return { tab: 1, elementId: 'rep-ticket-number' };
+    case 'acceptanceDate':
+      return { tab: 1, elementId: 'rep-acceptance-datetime' };
+    case 'customer':
+      return { tab: 1, elementId: 'rep-lastName' };
+    case 'phone':
+      return { tab: 1, elementId: 'rep-phone' };
+    case 'deviceType':
+      return { tab: 2, elementId: 'rep-device-type' };
+    case 'brand':
+      return { tab: 2, elementId: 'rep-brand' };
+    case 'model':
+      return { tab: 2, elementId: 'rep-model' };
+    case 'unlock':
+      return {
+        tab: 2,
+        elementId: options?.unlockCodePrivacy ? 'rep-unlock-privacy' : 'rep-unlock-code',
+      };
+    case 'estimatedDeliveryDate':
+      return { tab: 3, elementId: 'rep-estimated-delivery-date' };
+    case 'quote':
+      return { tab: 3, elementId: 'rep-quote-amount' };
+    case 'totalToPay':
+      return { tab: 4, elementId: 'rep-total-to-pay' };
+    case 'info-privacy':
+      return { tab: 2, elementId: 'rep-unlock-privacy' };
+    case 'info-aesthetic':
+      return { tab: 2, elementId: 'rep-aesthetic-notes' };
+    case 'info-courtesy':
+      return { tab: 3, elementId: 'rep-courtesy-device-flag' };
+    case 'info-warranty':
+      return { tab: 3, elementId: 'rep-warranty-90-days' };
+    case 'info-deliveryNotes':
+      return { tab: 4, elementId: 'rep-delivery-notes-flag' };
+    case 'info-signature':
+      return { tab: 5, elementId: 'repair-panel-5' };
+    case 'info-attachments':
+      return { tab: 6, elementId: 'repair-panel-6' };
+  }
+}
+
+export type DailyTeamQuoteTheme = 'Simpatico' | 'Motivazionale' | 'Empatico' | 'Emotivo';
+
+export interface DailyTeamQuote {
+  text: string;
+  theme: DailyTeamQuoteTheme;
+  dateKey: string;
+}
+
+export const DAILY_TEAM_QUOTES: ReadonlyArray<{ text: string; theme: DailyTeamQuoteTheme }> = [
+  {
+    text: 'Se un caffè non basta a risvegliare la giornata, ci pensa il primo telefono che torna a riaccendersi al primo colpo.',
+    theme: 'Simpatico',
+  },
+  {
+    text: 'Ogni vite messa al posto giusto racconta la nostra precisione: sono i dettagli silenziosi a fare un grande laboratorio.',
+    theme: 'Motivazionale',
+  },
+  {
+    text: 'Dietro ogni schermo rotto c’è qualcuno che si fida di noi: accoglierlo con un sorriso è già metà della riparazione.',
+    theme: 'Empatico',
+  },
+  {
+    text: 'Non ripariamo solo circuiti e vetri: spesso salviamo foto di famiglia, messaggi preziosi e ricordi irripetibili.',
+    theme: 'Emotivo',
+  },
+  {
+    text: 'Regola d’oro del banco: la vite più piccola cade sempre nel punto più lontano. Respira, sorridi e prendi la calamita!',
+    theme: 'Simpatico',
+  },
+  {
+    text: 'Un passo alla volta, una scheda alla volta: la costanza batte sempre la fretta e trasforma i problemi in risultati.',
+    theme: 'Motivazionale',
+  },
+  {
+    text: 'Ascoltare davvero il cliente per trenta secondi fa risparmiare trenta minuti e lascia una sensazione che resta nel tempo.',
+    theme: 'Empatico',
+  },
+  {
+    text: 'Quando un cliente tira un sospiro di sollievo rivedendo accendersi il suo dispositivo, il nostro lavoro ha fatto la differenza.',
+    theme: 'Emotivo',
+  },
+  {
+    text: '“Non ha preso acqua, giuro!” è il grande classico di ogni settimana: accogliamolo con un sorriso e tanta pazienza.',
+    theme: 'Simpatico',
+  },
+  {
+    text: 'Le sfide più complicate sono quelle che ci fanno crescere di più: oggi abbiamo già tutto ciò che serve per riuscirci.',
+    theme: 'Motivazionale',
+  },
+  {
+    text: 'Una parola gentile verso un collega o un cliente non costa nulla, ma cambia l’aria di tutta la giornata.',
+    theme: 'Empatico',
+  },
+  {
+    text: 'La fiducia si costruisce giorno dopo giorno, con mani esperte, trasparenza e il cuore messo in ciò che facciamo.',
+    theme: 'Emotivo',
+  },
+  {
+    text: 'Livello di carica della squadra stamattina: 100%, batteria originale e zero surriscaldamento!',
+    theme: 'Simpatico',
+  },
+  {
+    text: 'Qualità significa fare bene il proprio lavoro anche quando nessuno guarda sotto la scocca.',
+    theme: 'Motivazionale',
+  },
+  {
+    text: 'Mettersi nei panni di chi aspetta notizie ci ricorda quanto conti una risposta chiara, sincera e puntuale.',
+    theme: 'Empatico',
+  },
+  {
+    text: 'Ogni dispositivo riconsegnato funzionante porta con sé un piccolo grazie silenzioso che riempie di orgoglio la squadra.',
+    theme: 'Emotivo',
+  },
+  {
+    text: 'Oggi niente panico: se un problema sembra impossibile, vuol dire solo che ci serve un cacciavite migliore e una pausa caffè.',
+    theme: 'Simpatico',
+  },
+  {
+    text: 'Insieme lavoriamo meglio, risolviamo prima e rendiamo ogni giornata più leggera: la vera forza è la squadra.',
+    theme: 'Motivazionale',
+  },
+  {
+    text: 'Nessuna domanda di un cliente è banale: ciò che per noi è quotidiano, per chi entra in negozio è un grande sollievo.',
+    theme: 'Empatico',
+  },
+  {
+    text: 'Dare una seconda vita a ciò che sembrava perduto è un gesto bellissimo: per le persone e per il mondo che ci circonda.',
+    theme: 'Emotivo',
+  },
+  {
+    text: 'Promemoria tecnico del giorno: il 90% della magia consiste nel fare tutto con calma e non perdere il carrellino SIM!',
+    theme: 'Simpatico',
+  },
+  {
+    text: 'Ogni giornata è un’occasione nuova per superare noi stessi con ordine, competenza ed entusiasmo.',
+    theme: 'Motivazionale',
+  },
+  {
+    text: 'Chiedere “come stai?” a chi lavora accanto a noi vale quanto qualsiasi strumento sul banco.',
+    theme: 'Empatico',
+  },
+  {
+    text: 'Le mani aggiustano la tecnologia, ma è la cura con cui lavoriamo a lasciare il segno nelle persone.',
+    theme: 'Emotivo',
+  },
+  {
+    text: 'Se la giornata sembra un po’ scarica, ricordati che qui siamo specialisti nel ridare energia a qualsiasi cosa!',
+    theme: 'Simpatico',
+  },
+  {
+    text: 'Non serve essere perfetti, serve essere presenti, curiosi e fieri di migliorare un pezzetto ogni giorno.',
+    theme: 'Motivazionale',
+  },
+  {
+    text: 'Chi entra con un guasto cerca prima di tutto serenità: la nostra calma è il primo ricambio che offriamo.',
+    theme: 'Empatico',
+  },
+  {
+    text: 'Il momento più bello della giornata? Lo sguardo felice di chi pensava di aver perso tutto e invece ritrova ogni ricordo.',
+    theme: 'Emotivo',
+  },
+  {
+    text: 'Il buonumore in laboratorio è come la pasta termica: basta un filo messo bene per far funzionare tutto al meglio.',
+    theme: 'Simpatico',
+  },
+  {
+    text: 'Dietro ogni cliente soddisfatto c’è il lavoro silenzioso, coordinato e appassionato di tutto il nostro team.',
+    theme: 'Motivazionale',
+  },
+  {
+    text: 'Un tono calmo e comprensivo trasforma un imprevisto fastidioso in un’esperienza positiva che il cliente ricorderà.',
+    theme: 'Empatico',
+  },
+  {
+    text: 'Mettere passione in quello che facciamo trasforma un normale giorno di lavoro in qualcosa di cui andare davvero fieri.',
+    theme: 'Emotivo',
+  },
+];
+
+/**
+ * Deterministically selects a daily Italian company quote keyed by the current
+ * Europe/Rome calendar day so the phrase stays consistent throughout the day
+ * and rotates automatically every morning across Simpatico, Motivazionale,
+ * Empatico, and Emotivo themes.
+ */
+export function getDailyTeamQuote(date: Date = new Date()): DailyTeamQuote {
+  const dateKey = getItalianDateInputValue(date);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  let dayIndex = 0;
+  if (match) {
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    dayIndex = Math.floor(Date.UTC(year, month - 1, day) / 86_400_000);
+  }
+  const len = DAILY_TEAM_QUOTES.length;
+  const idx = ((dayIndex % len) + len) % len;
+  const picked = DAILY_TEAM_QUOTES[idx];
+  return {
+    text: picked.text,
+    theme: picked.theme,
+    dateKey,
+  };
+}
+
+export const STAGNATION_FIRST_REMINDER_DAYS = 5;
+export const STAGNATION_SECOND_REMINDER_DAYS = 8;
+export const STAGNATION_DAILY_START_DAYS = 9;
+
+export type StagnationReminderStage = 'day_5' | 'day_8' | 'daily';
+
+export interface RepairStagnationEvaluation {
+  repairId: string;
+  statusId: string;
+  statusSinceIso: string;
+  statusSinceDateKey: string;
+  daysInStatus: number;
+  episodeKey: string;
+  stage: StagnationReminderStage | null;
+  reminderKey: string | null;
+  shouldAutoEnableSollecito: boolean;
+  shouldShowReminderPopup: boolean;
+  stageBadgeLabel: string;
+}
+
+export interface StagnantRepairEntry extends RepairStagnationEvaluation {
+  repair: RepairTicket;
+  statusConfig?: StatusConfig;
+}
+
+/**
+ * Computes signed calendar-day difference (toDateIso - fromDateIso) for YYYY-MM-DD strings.
+ */
+export function diffItalianCalendarDays(fromDateIso: string, toDateIso: string): number {
+  const fromMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec((fromDateIso || '').trim());
+  const toMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec((toDateIso || '').trim());
+  if (!fromMatch || !toMatch) return 0;
+  const fromUtc = Date.UTC(Number(fromMatch[1]), Number(fromMatch[2]) - 1, Number(fromMatch[3]));
+  const toUtc = Date.UTC(Number(toMatch[1]), Number(toMatch[2]) - 1, Number(toMatch[3]));
+  return Math.floor((toUtc - fromUtc) / 86_400_000);
+}
+
+/**
+ * Resolves the ISO timestamp when the repair entered its current statusId,
+ * inspecting statusHistory (latest matching entry), then operationLog status entries,
+ * and finally falling back to createdAt.
+ */
+export function getRepairCurrentStatusSince(
+  repair: Pick<RepairTicket, 'statusId' | 'statusHistory' | 'operationLog' | 'createdAt'>
+): string {
+  const history = Array.isArray(repair.statusHistory) ? repair.statusHistory : [];
+  let latestMatchingMs = -Infinity;
+  let latestMatchingIso = '';
+
+  for (const entry of history) {
+    if (!entry || entry.toStatusId !== repair.statusId) continue;
+    const ts = typeof entry.changedAt === 'string' ? Date.parse(entry.changedAt) : Number.NaN;
+    if (Number.isFinite(ts) && ts >= latestMatchingMs) {
+      latestMatchingMs = ts;
+      latestMatchingIso = entry.changedAt;
+    }
+  }
+  if (latestMatchingIso) {
+    return latestMatchingIso;
+  }
+
+  const opLog = Array.isArray(repair.operationLog) ? repair.operationLog : [];
+  let latestOpMs = -Infinity;
+  let latestOpIso = '';
+  for (const entry of opLog) {
+    if (!entry || entry.type !== 'stato') continue;
+    const ts = typeof entry.timestamp === 'string' ? Date.parse(entry.timestamp) : Number.NaN;
+    if (Number.isFinite(ts) && ts >= latestOpMs) {
+      latestOpMs = ts;
+      latestOpIso = entry.timestamp;
+    }
+  }
+  if (latestOpIso) {
+    return latestOpIso;
+  }
+
+  return repair.createdAt || new Date().toISOString();
+}
+
+/**
+ * Evaluates whether a repair has remained stagnant in its current status:
+ * - Delivered repairs ("Consegnato") are exempt.
+ * - Days 0..4: no reminder, no auto-sollecito.
+ * - Days 5..7: 1st reminder milestone ("day_5") + auto-enable Sollecito (urgent: true).
+ * - Day 8: 2nd reminder milestone ("day_8") — repeats popup.
+ * - Day 9+: daily reminder milestone ("day_9", "day_10", ...) — repeats every day until status changes.
+ */
+export function evaluateRepairStagnation(
+  repair: RepairTicket,
+  statuses: StatusConfig[] = [],
+  todayItalianIso = getItalianDateInputValue(new Date())
+): RepairStagnationEvaluation {
+  const statusConfig = statuses.find((s) => s.id === repair.statusId);
+  const statusSinceIso = getRepairCurrentStatusSince(repair);
+  const parsedSince = Date.parse(statusSinceIso);
+  const statusSinceDateKey = Number.isFinite(parsedSince)
+    ? getItalianDateInputValue(new Date(parsedSince))
+    : todayItalianIso;
+  const daysInStatus = Math.max(0, diffItalianCalendarDays(statusSinceDateKey, todayItalianIso));
+  const episodeKey = `${repair.statusId}:${statusSinceDateKey}`;
+
+  if (
+    isDeliveredRepairStatus(statusConfig ?? repair.statusId) ||
+    daysInStatus < STAGNATION_FIRST_REMINDER_DAYS
+  ) {
+    return {
+      repairId: repair.id,
+      statusId: repair.statusId,
+      statusSinceIso,
+      statusSinceDateKey,
+      daysInStatus,
+      episodeKey,
+      stage: null,
+      reminderKey: null,
+      shouldAutoEnableSollecito: false,
+      shouldShowReminderPopup: false,
+      stageBadgeLabel: '',
+    };
+  }
+
+  let stage: StagnationReminderStage;
+  let stageToken: string;
+  let stageBadgeLabel: string;
+
+  if (daysInStatus >= STAGNATION_DAILY_START_DAYS) {
+    stage = 'daily';
+    stageToken = `day_${daysInStatus}`;
+    stageBadgeLabel = `Avviso giornaliero (${daysInStatus} gg)`;
+  } else if (daysInStatus >= STAGNATION_SECOND_REMINDER_DAYS) {
+    stage = 'day_8';
+    stageToken = 'day_8';
+    stageBadgeLabel = '2° avviso (8 gg)';
+  } else {
+    stage = 'day_5';
+    stageToken = 'day_5';
+    stageBadgeLabel =
+      daysInStatus === STAGNATION_FIRST_REMINDER_DAYS
+        ? '1° avviso (5 gg)'
+        : `1° avviso (${daysInStatus} gg)`;
+  }
+
+  const reminderKey = `${episodeKey}:${stageToken}`;
+  const shouldAutoEnableSollecito =
+    !repair.urgent && repair.stagnationSollecitoKey !== episodeKey;
+  const shouldShowReminderPopup = repair.stagnationReminderAckKey !== reminderKey;
+
+  return {
+    repairId: repair.id,
+    statusId: repair.statusId,
+    statusSinceIso,
+    statusSinceDateKey,
+    daysInStatus,
+    episodeKey,
+    stage,
+    reminderKey,
+    shouldAutoEnableSollecito,
+    shouldShowReminderPopup,
+    stageBadgeLabel,
+  };
+}
+
+/**
+ * Evaluates all repairs and returns stagnant ones (5+ days in the same non-delivered status),
+ * sorted by most stagnant (highest daysInStatus) first.
+ */
+export function evaluateStagnantRepairs(
+  repairs: RepairTicket[],
+  statuses: StatusConfig[] = [],
+  todayItalianIso = getItalianDateInputValue(new Date())
+): StagnantRepairEntry[] {
+  const statusMap = new Map(statuses.map((s) => [s.id, s]));
+  const result: StagnantRepairEntry[] = [];
+  for (const repair of repairs) {
+    const evalInfo = evaluateRepairStagnation(repair, statuses, todayItalianIso);
+    if (evalInfo.stage !== null) {
+      result.push({
+        ...evalInfo,
+        repair,
+        statusConfig: statusMap.get(repair.statusId),
+      });
+    }
+  }
+  result.sort((a, b) => b.daysInStatus - a.daysInStatus || a.repair.ticketNumber.localeCompare(b.repair.ticketNumber));
+  return result;
+}
+
+export const QUICK_REPAIR_QUOTE_ITEM_ID = 'quick_repair_quote_item';
+
+/**
+ * Validates and normalizes an HH:mm delivery time string (00:00..23:59).
+ */
+export function sanitizeDeliveryTimeInput(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return '';
+  const hours = Number.parseInt(match[1], 10);
+  const minutes = Number.parseInt(match[2], 10);
+  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return '';
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+}
+
+export interface QuickRepairStatusOption {
+  key: 'attesa' | 'pronto' | 'consegnato';
+  statusId: string;
+  label: string;
+  color: string;
+  statusConfig: StatusConfig;
+}
+
+/**
+ * Resolves the 3 streamlined status buttons for Riparazione veloce:
+ * In attesa -> Riparato -> Consegnato, mapped cleanly onto the shop's configured statuses.
+ */
+export function resolveQuickRepairStatuses(statuses: StatusConfig[]): QuickRepairStatusOption[] {
+  const byId = new Map(statuses.map((s) => [s.id, s]));
+  const attesaStatus =
+    byId.get('attesa') ||
+    statuses.find((s) => /attesa/i.test(s.label)) ||
+    statuses[0] || {
+      id: 'attesa',
+      label: 'In Attesa',
+      color: '#D97706',
+      icon: 'Clock',
+      visible: true,
+      order: 0,
+    };
+  const prontoStatus =
+    byId.get('pronto') ||
+    statuses.find((s) => /pronto|riparato/i.test(s.label)) || {
+      id: 'pronto',
+      label: 'Riparato',
+      color: '#16A34A',
+      icon: 'CheckCircle2',
+      visible: true,
+      order: 6,
+    };
+  const consegnatoStatus =
+    byId.get('consegnato') ||
+    statuses.find((s) => /consegnat/i.test(s.label)) || {
+      id: 'consegnato',
+      label: 'Consegnato',
+      color: '#475569',
+      icon: 'CheckCheck',
+      visible: true,
+      order: 7,
+    };
+
+  return [
+    {
+      key: 'attesa',
+      statusId: attesaStatus.id,
+      label: 'In attesa',
+      color: attesaStatus.color || '#D97706',
+      statusConfig: attesaStatus,
+    },
+    {
+      key: 'pronto',
+      statusId: prontoStatus.id,
+      label: 'Riparato',
+      color: prontoStatus.color || '#16A34A',
+      statusConfig: prontoStatus,
+    },
+    {
+      key: 'consegnato',
+      statusId: consegnatoStatus.id,
+      label: 'Consegnato',
+      color: consegnatoStatus.color || '#475569',
+      statusConfig: consegnatoStatus,
+    },
+  ];
+}
+
+export interface QuickRepairDraftInput {
+  id?: string;
+  customerId?: string;
+  customerFirstName: string;
+  customerLastName: string;
+  customerPhone: string;
+  customerPhone2?: string;
+  customerEmail?: string;
+  brand: string;
+  model: string;
+  imeiOrSerial?: string;
+  unlockCode?: string;
+  unlockPattern?: number[];
+  reportedIssue: string;
+  quoteAmount: number;
+  quoteDecision: 'none' | 'accepted' | 'rejected';
+  estimatedDeliveryDate?: string;
+  estimatedDeliveryTime: string;
+  repairNotes: string;
+  statusId: string;
+}
+
+/**
+ * Builds the RepairTicket upsert payload for a Riparazione veloce, syncing the
+ * quick quote line item (when no custom Riquadro 4 items exist) so both
+ * Ricevuta di consegna and Lista riparazioni display the exact amount.
+ */
+export function buildQuickRepairPayload(
+  draft: QuickRepairDraftInput,
+  existing?: RepairTicket | null
+): Partial<RepairTicket> {
+  const safeQuoteAmount =
+    typeof draft.quoteAmount === 'number' && Number.isFinite(draft.quoteAmount) && draft.quoteAmount > 0
+      ? roundCurrency(draft.quoteAmount)
+      : 0;
+  const quoteConfirmed = draft.quoteDecision === 'accepted';
+  const quoteRejected = draft.quoteDecision === 'rejected';
+  const cleanNotes = (draft.repairNotes || '').trim();
+  const cleanIssue = (draft.reportedIssue || '').trim();
+  const cleanUnlockCode = (draft.unlockCode || '').trim();
+  const cleanUnlockPattern = sanitizeUnlockPattern(draft.unlockPattern);
+  const cleanDeliveryTime = sanitizeDeliveryTimeInput(draft.estimatedDeliveryTime);
+  const cleanDeliveryDate = sanitizeIsoDateInput(draft.estimatedDeliveryDate || '');
+
+  const existingCostItems = Array.isArray(existing?.costItems) ? existing.costItems : [];
+  const hasCustomCostItems = existingCostItems.some((item) => item.id !== QUICK_REPAIR_QUOTE_ITEM_ID);
+
+  let nextCostItems = existingCostItems;
+  if (!hasCustomCostItems) {
+    if (safeQuoteAmount > 0 && !quoteRejected) {
+      const description =
+        cleanNotes ||
+        cleanIssue ||
+        [draft.brand.trim(), draft.model.trim()].filter(Boolean).join(' ') ||
+        'Riparazione veloce';
+      nextCostItems = [
+        {
+          id: QUICK_REPAIR_QUOTE_ITEM_ID,
+          description: description.slice(0, 140),
+          type: 'manodopera',
+          quantity: 1,
+          unitPrice: safeQuoteAmount,
+        },
+      ];
+    } else {
+      nextCostItems = [];
+    }
+  }
+
+  const nextStatusId = draft.statusId || existing?.statusId || 'attesa';
+  const clearUrgentOnQuickStatusChange = Boolean(
+    existing?.statusId &&
+      existing.statusId !== nextStatusId &&
+      (isSollecitoClearingStatus(nextStatusId) ||
+        (isWaitingRepairStatus(existing.statusId) && !isWaitingRepairStatus(nextStatusId)))
+  );
+
+  return {
+    ...(existing?.id || draft.id ? { id: existing?.id || draft.id } : {}),
+    quickRepair: true,
+    customerId: draft.customerId || existing?.customerId || '',
+    customerFirstName: draft.customerFirstName.trim(),
+    customerLastName: draft.customerLastName.trim(),
+    customerPhone: draft.customerPhone.trim(),
+    customerPhone2: (
+      draft.customerPhone2 !== undefined
+        ? draft.customerPhone2
+        : existing?.customerPhone2 || ''
+    ).trim(),
+    customerEmail:
+      draft.customerEmail !== undefined
+        ? normalizeEmailAddress(draft.customerEmail)
+        : normalizeEmailAddress(existing?.customerEmail || ''),
+    brand: draft.brand.trim(),
+    model: draft.model.trim(),
+    ...(draft.imeiOrSerial !== undefined
+      ? { imeiOrSerial: sanitizeImeiOrSerial(draft.imeiOrSerial.trim()) }
+      : existing?.imeiOrSerial !== undefined
+        ? { imeiOrSerial: sanitizeImeiOrSerial(existing.imeiOrSerial) }
+        : {}),
+    unlockCode: cleanUnlockCode,
+    unlockPattern: cleanUnlockPattern,
+    ...(cleanUnlockCode || cleanUnlockPattern.length > 0 ? { unlockCodePrivacy: false } : {}),
+    reportedIssue: cleanIssue,
+    entryDate: existing?.entryDate || getItalianDateInputValue(new Date()),
+    estimatedDeliveryDate: cleanDeliveryDate,
+    estimatedDeliveryTime: cleanDeliveryTime,
+    quoteAmount: safeQuoteAmount > 0 ? safeQuoteAmount : undefined,
+    quoteConfirmed,
+    quoteRejected,
+    repairSectionEnabled: Boolean(cleanNotes || safeQuoteAmount > 0),
+    repairNotes: cleanNotes,
+    statusId: nextStatusId,
+    ...(clearUrgentOnQuickStatusChange
+      ? { urgent: false, stagnationSollecitoKey: undefined, stagnationReminderAckKey: undefined }
+      : {}),
+    costItems: nextCostItems,
+  };
+}
+
+export type QuickRepairRequiredFieldId =
+  | 'qr-lastname'
+  | 'qr-firstname'
+  | 'qr-phone'
+  | 'qr-brand'
+  | 'qr-model'
+  | 'qr-issue';
+
+export const QUICK_REPAIR_REQUIRED_FIELDS: ReadonlyArray<{
+  id: QuickRepairRequiredFieldId;
+  label: string;
+}> = [
+  { id: 'qr-lastname', label: 'Cognome' },
+  { id: 'qr-firstname', label: 'Nome' },
+  { id: 'qr-phone', label: 'Cellulare' },
+  { id: 'qr-brand', label: 'Marca' },
+  { id: 'qr-model', label: 'Modello' },
+  { id: 'qr-issue', label: 'Descrizione del guasto' },
+];
+
+export function validateQuickRepairRequiredFields(
+  values: Record<QuickRepairRequiredFieldId, string>
+): Array<{ id: QuickRepairRequiredFieldId; label: string }> {
+  return QUICK_REPAIR_REQUIRED_FIELDS.filter(
+    (field) => !(values[field.id] || '').trim()
+  );
+}
+
+/**
+ * Resolves which required field should receive focus when pressing Enter in Riparazione veloce:
+ * 1. If the current field is one of the 6 required fields, focus the next empty required field after it;
+ *    if all following required fields are already filled, focus the immediate next required field (i + 1).
+ * 2. When pressing Enter on the last required field (or an optional field), focus the first remaining
+ *    empty required field if any exist.
+ */
+export function resolveQuickRepairEnterNextFieldId(
+  currentFieldId: string,
+  values: Record<QuickRepairRequiredFieldId, string>
+): QuickRepairRequiredFieldId | null {
+  const orderedIds = QUICK_REPAIR_REQUIRED_FIELDS.map((f) => f.id);
+  const isEmpty = (id: QuickRepairRequiredFieldId) => !(values[id] || '').trim();
+  const currentIdx = orderedIds.indexOf(currentFieldId as QuickRepairRequiredFieldId);
+
+  if (currentIdx >= 0) {
+    for (let i = currentIdx + 1; i < orderedIds.length; i++) {
+      if (isEmpty(orderedIds[i])) {
+        return orderedIds[i];
+      }
+    }
+    if (currentIdx < orderedIds.length - 1) {
+      return orderedIds[currentIdx + 1];
+    }
+    for (let i = 0; i < currentIdx; i++) {
+      if (isEmpty(orderedIds[i])) {
+        return orderedIds[i];
+      }
+    }
+    return null;
+  }
+
+  for (const id of orderedIds) {
+    if (isEmpty(id)) {
+      return id;
+    }
+  }
+  return null;
+}
+
+/**
+ * Builds the deduplicated suggestion list for "Riparazione eseguita" in Riparazione veloce,
+ * combining saved repair-part presets (same list as Riquadro 4) and existing spare part names.
+ */
+export function buildQuickRepairPartSuggestions(
+  repairPartPresets?: string[],
+  spares?: Array<Pick<SparePart, 'category' | 'brand' | 'model'>>
+): string[] {
+  const savedPresets = normalizeRepairPartPresets(repairPartPresets);
+  const spareLabels: string[] = [];
+  for (const s of spares ?? []) {
+    const category = (s?.category || '').trim();
+    const fullLabel = [category, (s?.brand || '').trim(), (s?.model || '').trim()]
+      .filter(Boolean)
+      .join(' ');
+    if (category) spareLabels.push(category);
+    if (fullLabel && fullLabel !== category) spareLabels.push(fullLabel);
+  }
+  return normalizePresetList([...savedPresets, ...spareLabels], DEFAULT_REPAIR_PART_PRESETS);
+}
+
+/**
+ * Safely formats an ISO date/timestamp in Italian locale (Europe/Rome), returning '—'
+ * instead of "Invalid Date" when the source value is missing or malformed.
+ */
+export function formatSafeItalianDate(value?: string | null): string {
+  if (!value || typeof value !== 'string') return '—';
+  const dt = new Date(value);
+  if (Number.isNaN(dt.getTime())) return '—';
+  return dt.toLocaleDateString('it-IT', { timeZone: 'Europe/Rome' });
+}
+
+export function formatSafeItalianDateTime(
+  value?: string | null,
+  options?: Intl.DateTimeFormatOptions
+): string {
+  if (!value || typeof value !== 'string') return '—';
+  const dt = new Date(value);
+  if (Number.isNaN(dt.getTime())) return '—';
+  return dt.toLocaleString('it-IT', options ?? { timeZone: 'Europe/Rome' });
+}
+
+export interface SafeDatabaseTextOptions {
+  /** Allow standard line breaks (\n) as in multiline textareas. Defaults to false. */
+  multiline?: boolean;
+  /** Strict repair-ticket mode: also blocks parser/markup/path characters (< > \ ` { } |). Defaults to true. */
+  strictTicketMode?: boolean;
+  /** Allows braces/pipe in device unlock passwords while still blocking control chars and < > \ `. */
+  allowUnlockSymbols?: boolean;
+  /** Allows curly braces ({ and }) for preset message placeholders while still blocking < > \ ` |. */
+  allowBraces?: boolean;
+}
+
+export interface BlockedDatabaseCharsInspection {
+  sanitized: string;
+  hadBlockedChars: boolean;
+  blockedChars: string[];
+}
+
+const STRICT_TICKET_FORBIDDEN_SET = new Set(['<', '>', '\\', '`', '{', '}', '|']);
+const UNLOCK_FORBIDDEN_SET = new Set(['<', '>', '\\', '`']);
+const BRACES_ALLOWED_FORBIDDEN_SET = new Set(['<', '>', '\\', '`', '|']);
+
+function isUnsafeControlOrUnicodeCodeUnit(code: number, allowNewline: boolean): boolean {
+  // NULL byte and ASCII C0 control characters (except \n when multiline, and \t which becomes space)
+  if (code === 0x00) return true;
+  if (code >= 0x01 && code <= 0x08) return true;
+  if (code === 0x0b || code === 0x0c) return true;
+  if (code === 0x0a || code === 0x0d) return !allowNewline;
+  if (code >= 0x0e && code <= 0x1f) return true;
+  // DEL + C1 control characters
+  if (code >= 0x7f && code <= 0x9f) return true;
+  // Unicode line/paragraph separators, BOM, Bidi overrides/isolates, non-characters
+  if (
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0xfeff ||
+    code === 0xfffe ||
+    code === 0xffff ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2066 && code <= 0x2069)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Inspects and sanitizes text before it enters a repair ticket or SQLite database record,
+ * stripping characters that can cause crashes, JSON/SQLite/UTF-8 corruption, or export/file errors:
+ * - NULL bytes (\0), ASCII C0/C1 control chars, unpaired UTF-16 surrogates, BOM/Bidi/non-characters
+ * - In repair-ticket mode: markup/path/parser-breaking characters (< > \ ` { } |)
+ */
+export function inspectBlockedDatabaseCharacters(
+  value: string,
+  options: SafeDatabaseTextOptions = {}
+): BlockedDatabaseCharsInspection {
+  if (typeof value !== 'string' || value.length === 0) {
+    return { sanitized: '', hadBlockedChars: false, blockedChars: [] };
+  }
+
+  const multiline = options.multiline === true;
+  const strictTicketMode = options.strictTicketMode !== false;
+  const allowUnlockSymbols = options.allowUnlockSymbols === true;
+  const allowBraces = options.allowBraces === true;
+  const forbiddenVisible = strictTicketMode
+    ? allowUnlockSymbols
+      ? UNLOCK_FORBIDDEN_SET
+      : allowBraces
+        ? BRACES_ALLOWED_FORBIDDEN_SET
+        : STRICT_TICKET_FORBIDDEN_SET
+    : null;
+
+  let out = '';
+  let hadBlockedChars = false;
+  const blockedSet = new Set<string>();
+
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    const ch = value[i];
+
+    // Normalize \r\n -> \n in multiline mode
+    if (multiline && code === 0x0d) {
+      if (i + 1 < value.length && value.charCodeAt(i + 1) === 0x0a) {
+        continue;
+      }
+      out += '\n';
+      continue;
+    }
+
+    // Replace tab with space in single-line inputs
+    if (!multiline && code === 0x09) {
+      out += ' ';
+      continue;
+    }
+
+    // Handle UTF-16 surrogates: keep valid surrogate pairs, strip broken/lone surrogates
+    if (code >= 0xd800 && code <= 0xdbff) {
+      if (i + 1 < value.length) {
+        const nextCode = value.charCodeAt(i + 1);
+        if (nextCode >= 0xdc00 && nextCode <= 0xdfff) {
+          out += ch + value[i + 1];
+          i += 1;
+          continue;
+        }
+      }
+      hadBlockedChars = true;
+      blockedSet.add('carattere Unicode non valido');
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      hadBlockedChars = true;
+      blockedSet.add('carattere Unicode non valido');
+      continue;
+    }
+
+    // Strip NULL, C0/C1 control chars, Bidi overrides, BOM, non-characters
+    if (isUnsafeControlOrUnicodeCodeUnit(code, multiline)) {
+      // Single-line paste containing \r or \n turns cleanly into a space instead of fusing words
+      if (!multiline && (code === 0x0a || code === 0x0d)) {
+        out += ' ';
+        continue;
+      }
+      hadBlockedChars = true;
+      blockedSet.add(code === 0x00 ? 'carattere NULL' : 'carattere di controllo');
+      continue;
+    }
+
+    // Block parser/path/markup-breaking characters on repair ticket inputs
+    if (forbiddenVisible && forbiddenVisible.has(ch)) {
+      hadBlockedChars = true;
+      blockedSet.add(ch);
+      continue;
+    }
+
+    out += ch;
+  }
+
+  return {
+    sanitized: out,
+    hadBlockedChars,
+    blockedChars: Array.from(blockedSet),
+  };
+}
+
+export function sanitizeSafeDatabaseText(
+  value: string,
+  options: SafeDatabaseTextOptions = {}
+): string {
+  return inspectBlockedDatabaseCharacters(value, options).sanitized;
+}
+
+/**
+ * Sanitizes an uploaded or exported attachment/photo filename so it cannot contain
+ * control bytes, path separators, or OS-forbidden filename characters.
+ */
+export function sanitizeSafeFilename(name: string, fallback = 'allegato'): string {
+  if (typeof name !== 'string') return fallback;
+  const cleaned = sanitizeSafeDatabaseText(name, {
+    multiline: false,
+    strictTicketMode: true,
+  })
+    .replace(/[:/"*?<>\\|]+/g, ' ')
+    .replace(/\.\.+/g, '.')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+  return cleaned || fallback;
+}
+
+const GOOGLE_SYNC_TIMESTAMP_TOLERANCE_MS = 5000;
+
+/**
+ * Returns appointments that need to be created or updated on Google Calendar:
+ * - Active (non-cancelled) appointments without a linked googleEventId
+ * - Already-synced appointments whose updatedAt is meaningfully newer than googleSyncedAt
+ */
+export function getAppointmentsPendingGoogleSync(appointments: Appointment[]): Appointment[] {
+  return appointments.filter((apt) => {
+    const hasGoogleEvent = Boolean(apt.googleEventId?.trim());
+    if (!hasGoogleEvent) {
+      return apt.status !== 'annullato';
+    }
+    if (!apt.googleSyncedAt?.trim()) {
+      return true;
+    }
+    const updatedMs = Date.parse(apt.updatedAt);
+    const syncedMs = Date.parse(apt.googleSyncedAt);
+    if (!Number.isFinite(updatedMs) || !Number.isFinite(syncedMs)) {
+      return false;
+    }
+    return updatedMs - syncedMs > GOOGLE_SYNC_TIMESTAMP_TOLERANCE_MS;
+  });
+}
+
+export const PRINT_PROFILE_KEYS: readonly PrintProfileKey[] = [
+  'quickAcceptance',
+  'quickDelivery',
+  'repairAcceptance',
+  'repairDelivery',
+] as const;
+
+export const PRINT_PROFILE_META: Record<
+  PrintProfileKey,
+  {
+    key: PrintProfileKey;
+    group: 'quick' | 'repair';
+    groupLabel: string;
+    title: string;
+    mode: 'accettazione' | 'consegna';
+    description: string;
+  }
+> = {
+  quickAcceptance: {
+    key: 'quickAcceptance',
+    group: 'quick',
+    groupLabel: 'Riparazione veloce',
+    title: 'Ricevuta accettazione',
+    mode: 'accettazione',
+    description:
+      'Stampante e formato usati cliccando "Ricevuta accettazione" dentro Riparazione veloce.',
+  },
+  quickDelivery: {
+    key: 'quickDelivery',
+    group: 'quick',
+    groupLabel: 'Riparazione veloce',
+    title: 'Ricevuta di consegna',
+    mode: 'consegna',
+    description:
+      'Stampante e formato usati cliccando "Ricevuta di consegna" o "Consegna" in Riparazione veloce.',
+  },
+  repairAcceptance: {
+    key: 'repairAcceptance',
+    group: 'repair',
+    groupLabel: 'Scheda di riparazione',
+    title: 'Ricevuta di accettazione',
+    mode: 'accettazione',
+    description:
+      'Stampante e formato usati cliccando "Ricevuta accettazione" nella scheda di riparazione completa.',
+  },
+  repairDelivery: {
+    key: 'repairDelivery',
+    group: 'repair',
+    groupLabel: 'Scheda di riparazione',
+    title: 'Ricevuta di consegna',
+    mode: 'consegna',
+    description:
+      'Stampante e formato usati cliccando "Ricevuta di consegna" o "Consegna" nella scheda completa e dalla lista.',
+  },
+};
+
+export const DEFAULT_PRINT_SETTINGS: PrintSettingsConfig = {
+  quickAcceptance: {
+    printerName: '',
+    directPrintEnabled: false,
+    paperFormat: 'thermal80mm',
+    copies: 1,
+    orientation: 'portrait',
+    marginMm: 1.5,
+    autoFitSinglePage: true,
+    includeConditions: true,
+    autoCut: true,
+  },
+  quickDelivery: {
+    printerName: '',
+    directPrintEnabled: false,
+    paperFormat: 'a4',
+    copies: 1,
+    orientation: 'portrait',
+    marginMm: 8,
+    autoFitSinglePage: true,
+    includeConditions: true,
+    autoCut: false,
+  },
+  repairAcceptance: {
+    printerName: '',
+    directPrintEnabled: false,
+    paperFormat: 'thermal80mm',
+    copies: 1,
+    orientation: 'portrait',
+    marginMm: 1.5,
+    autoFitSinglePage: true,
+    includeConditions: true,
+    autoCut: true,
+  },
+  repairDelivery: {
+    printerName: '',
+    directPrintEnabled: false,
+    paperFormat: 'a4',
+    copies: 1,
+    orientation: 'portrait',
+    marginMm: 8,
+    autoFitSinglePage: true,
+    includeConditions: true,
+    autoCut: false,
+  },
+};
+
+const SAFE_PRINTER_NAME_REGEX = /^[\p{L}\p{N}\s._()\-:/+#@]{1,140}$/u;
+
+export function isValidPrintProfileKey(value: unknown): value is PrintProfileKey {
+  return typeof value === 'string' && (PRINT_PROFILE_KEYS as readonly string[]).includes(value);
+}
+
+/**
+ * Sanitizes an OS/network printer name so it can never inject CLI flags (leading '-')
+ * or shell/control characters.
+ */
+export function sanitizePrinterName(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  if (/[\u0000-\u001F\u007F]/.test(raw)) return '';
+  const cleaned = raw.replace(/\s+/g, ' ').trim();
+  if (!cleaned || cleaned.length > 140 || cleaned.startsWith('-')) return '';
+  if (!SAFE_PRINTER_NAME_REGEX.test(cleaned)) return '';
+  return cleaned;
+}
+
+export function normalizePrintProfileConfig(
+  raw: unknown,
+  fallback: PrintProfileConfig
+): PrintProfileConfig {
+  const obj = raw && typeof raw === 'object' ? (raw as Partial<PrintProfileConfig>) : {};
+  const paperFormat: PrintPaperFormat =
+    obj.paperFormat === 'thermal80mm' || obj.paperFormat === 'a4'
+      ? obj.paperFormat
+      : fallback.paperFormat;
+  const orientation: PrintOrientation =
+    paperFormat === 'thermal80mm'
+      ? 'portrait'
+      : obj.orientation === 'landscape' || obj.orientation === 'portrait'
+        ? obj.orientation
+        : fallback.orientation;
+  const rawCopies = typeof obj.copies === 'number' && Number.isFinite(obj.copies)
+    ? Math.round(obj.copies)
+    : fallback.copies;
+  const copies = Math.min(10, Math.max(1, rawCopies));
+  const rawMargin = typeof obj.marginMm === 'number' && Number.isFinite(obj.marginMm)
+    ? Math.round(obj.marginMm * 10) / 10
+    : paperFormat === 'thermal80mm'
+      ? 1.5
+      : fallback.marginMm;
+  const maxMargin = paperFormat === 'thermal80mm' ? 10 : 25;
+  const marginMm = Math.min(maxMargin, Math.max(0, rawMargin));
+
+  return {
+    printerName: sanitizePrinterName(obj.printerName ?? fallback.printerName),
+    directPrintEnabled:
+      typeof obj.directPrintEnabled === 'boolean'
+        ? obj.directPrintEnabled
+        : fallback.directPrintEnabled,
+    paperFormat,
+    copies,
+    orientation,
+    marginMm,
+    autoFitSinglePage:
+      typeof obj.autoFitSinglePage === 'boolean'
+        ? obj.autoFitSinglePage
+        : fallback.autoFitSinglePage,
+    includeConditions:
+      typeof obj.includeConditions === 'boolean'
+        ? obj.includeConditions
+        : fallback.includeConditions,
+    autoCut:
+      paperFormat === 'thermal80mm'
+        ? typeof obj.autoCut === 'boolean'
+          ? obj.autoCut
+          : true
+        : false,
+  };
+}
+
+export function normalizePrintSettings(raw: unknown): PrintSettingsConfig {
+  const obj = raw && typeof raw === 'object' ? (raw as Partial<PrintSettingsConfig>) : {};
+  return {
+    quickAcceptance: normalizePrintProfileConfig(
+      obj.quickAcceptance,
+      DEFAULT_PRINT_SETTINGS.quickAcceptance
+    ),
+    quickDelivery: normalizePrintProfileConfig(
+      obj.quickDelivery,
+      DEFAULT_PRINT_SETTINGS.quickDelivery
+    ),
+    repairAcceptance: normalizePrintProfileConfig(
+      obj.repairAcceptance,
+      DEFAULT_PRINT_SETTINGS.repairAcceptance
+    ),
+    repairDelivery: normalizePrintProfileConfig(
+      obj.repairDelivery,
+      DEFAULT_PRINT_SETTINGS.repairDelivery
+    ),
+  };
+}
+
+export function getPrintProfileForDocument(
+  settings: Pick<ShopSettings, 'printSettings'> | null | undefined,
+  key: PrintProfileKey
+): PrintProfileConfig {
+  return normalizePrintSettings(settings?.printSettings)[key];
+}
+
+export const DEFAULT_USED_VALUATION_LINKS: readonly UsedValuationLink[] = [
+  {
+    id: 'val_1',
+    label: 'Valutazione 1',
+    url: 'https://ireplace.valutaora.it/gds/valuate',
+  },
+  {
+    id: 'val_2',
+    label: 'Valutazione 2',
+    url: 'https://trovausati.it/valuta',
+  },
+  {
+    id: 'val_3',
+    label: 'Valutazione 3',
+    url: 'https://www.rebuy.it/vendere',
+  },
+];
+
+export const USED_PURCHASE_DOCUMENT_TYPES: readonly string[] = [
+  "Carta d'identità",
+  'Patente di guida',
+  'Passaporto',
+  'Permesso di soggiorno',
+  'Altro documento',
+];
+
+export const MAX_USED_VALUATION_LINKS = 30;
+
+/**
+ * Validates and normalizes an external valuation link URL.
+ * Allows strictly http: and https: URLs; auto-prefixes https:// when the user enters a bare domain.
+ * Rejects javascript:, data:, file:, vbscript:, and malformed URLs by returning ''.
+ */
+export function sanitizeUsedValuationUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = sanitizeSafeDatabaseText(raw, {
+    multiline: false,
+    strictTicketMode: false,
+  })
+    .trim()
+    .slice(0, 1000);
+  if (!cleaned) return '';
+
+  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(cleaned);
+  const candidate = hasScheme ? cleaned : `https://${cleaned}`;
+
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return '';
+    }
+    if (!parsed.hostname || !parsed.hostname.includes('.')) {
+      return '';
+    }
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+export function extractDisplayHostFromUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.hostname.replace(/^www\./i, '');
+  } catch {
+    return rawUrl;
+  }
+}
+
+export function normalizeUsedValuationLinks(raw: unknown): UsedValuationLink[] {
+  if (raw === undefined || raw === null) {
+    return DEFAULT_USED_VALUATION_LINKS.map((item) => ({ ...item }));
+  }
+  if (!Array.isArray(raw)) {
+    return DEFAULT_USED_VALUATION_LINKS.map((item) => ({ ...item }));
+  }
+
+  const out: UsedValuationLink[] = [];
+  const usedIds = new Set<string>();
+  for (let i = 0; i < raw.length && out.length < MAX_USED_VALUATION_LINKS; i++) {
+    const entry = raw[i];
+    if (!entry || typeof entry !== 'object') continue;
+    const rec = entry as Partial<UsedValuationLink>;
+    const safeUrl = sanitizeUsedValuationUrl(rec.url);
+    if (!safeUrl) continue;
+
+    const rawLabel =
+      typeof rec.label === 'string'
+        ? sanitizeSafeDatabaseText(rec.label, { multiline: false, strictTicketMode: true })
+            .trim()
+            .slice(0, 80)
+        : '';
+    const label = rawLabel || `Valutazione ${out.length + 1}`;
+
+    let id =
+      typeof rec.id === 'string'
+        ? rec.id.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 60)
+        : '';
+    if (!id || usedIds.has(id)) {
+      id = `val_${out.length + 1}`;
+      let suffix = 2;
+      while (usedIds.has(id)) {
+        id = `val_${out.length + 1}_${suffix++}`;
+      }
+    }
+    usedIds.add(id);
+    out.push({ id, label, url: safeUrl });
+  }
+  return out;
+}
+
+export function normalizeUsedPurchasePaymentMethod(raw: unknown): UsedPurchasePaymentMethod {
+  return raw === 'bonifico' ? 'bonifico' : 'contanti';
+}
+
+export function getItalianTimeInputValue(date: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/Rome',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(date);
+  const hh = parts.find((p) => p.type === 'hour')?.value ?? '09';
+  const mm = parts.find((p) => p.type === 'minute')?.value ?? '00';
+  return `${hh === '24' ? '00' : hh}:${mm}`;
+}
+
+export const MAX_USED_PURCHASE_DOCUMENTS = 6;
+const USED_DOC_MEDIA_URL_REGEX = /^\/api\/media\/[a-f0-9]{32}\.(?:png|jpg|jpeg|webp|pdf)$/;
+const USED_DOC_DATA_URL_REGEX =
+  /^data:(?:image\/(?:png|jpeg|jpg|webp)|application\/pdf);base64,[A-Za-z0-9+/=]+$/;
+const MAX_USED_DOC_DATA_URL_LENGTH = 14_000_000;
+
+export function isValidUsedPurchaseDocumentDataUrl(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (USED_DOC_MEDIA_URL_REGEX.test(trimmed)) return true;
+  if (trimmed.length > MAX_USED_DOC_DATA_URL_LENGTH) return false;
+  return USED_DOC_DATA_URL_REGEX.test(trimmed);
+}
+
+/**
+ * Extracts a clean city/place name from an Italian shop address such as
+ * "Via Roma 48, 20121 Milano" -> "Milano" or "Corso Italia 10, 00100 Roma (RM)" -> "Roma (RM)".
+ */
+export function extractCityFromShopAddress(address?: string): string {
+  if (typeof address !== 'string') return '';
+  const trimmed = address.trim();
+  if (!trimmed) return '';
+  const segments = trimmed
+    .split(/,|\s-\s/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const tail = segments.length > 1 ? segments[segments.length - 1] : segments[0];
+  const withoutCap = tail.replace(/^\d{5}\s+/, '').trim();
+  return withoutCap || tail;
+}
+
+/**
+ * Sanitizes an editable progressive module number (e.g. "1", "12", "12-bis", "2026/01").
+ */
+export function sanitizeUsedPurchaseProgressiveNumber(raw: unknown): string {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return String(Math.floor(raw));
+  }
+  if (typeof raw !== 'string') return '';
+  return raw
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[^\p{L}\p{N}\s./_-]/gu, '')
+    .trim()
+    .slice(0, 24);
+}
+
+function extractProgressiveInteger(value?: string): number | null {
+  const clean = sanitizeUsedPurchaseProgressiveNumber(value);
+  if (!clean) return null;
+  if (/^\d+$/.test(clean)) {
+    const parsed = Number.parseInt(clean, 10);
+    return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null;
+  }
+  return null;
+}
+
+function canonicalProgressiveKey(value?: string): string {
+  const clean = sanitizeUsedPurchaseProgressiveNumber(value);
+  if (!clean) return '';
+  const intVal = extractProgressiveInteger(clean);
+  if (intVal !== null) return `#${intVal}`;
+  return clean.toLowerCase();
+}
+
+/**
+ * Computes the smallest unused positive integer ("1", "2", "3", ...) across existing used purchases
+ * so saved modules never leave gaps (e.g. deleting #2 lets the next saved purchase reuse #2).
+ */
+export function findNextUsedPurchaseProgressiveNumber(
+  purchases: ReadonlyArray<{ progressiveNumber?: string }>
+): string {
+  const used = new Set<number>();
+  for (const item of purchases) {
+    const n = extractProgressiveInteger(item.progressiveNumber);
+    if (n !== null) used.add(n);
+  }
+  let candidate = 1;
+  while (used.has(candidate)) {
+    candidate += 1;
+  }
+  return String(candidate);
+}
+
+export function hasDuplicateUsedPurchaseProgressiveNumber(
+  purchases: ReadonlyArray<{ id: string; progressiveNumber?: string }>,
+  candidate: string,
+  excludeId?: string
+): boolean {
+  const targetKey = canonicalProgressiveKey(candidate);
+  if (!targetKey) return false;
+  return purchases.some((item) => {
+    if (excludeId && item.id === excludeId) return false;
+    return canonicalProgressiveKey(item.progressiveNumber) === targetKey;
+  });
+}
+
+/**
+ * Ensures any legacy used purchases without a progressiveNumber receive gap-free sequential
+ * numbers ordered chronologically, without modifying already-numbered records.
+ */
+export function backfillUsedPurchaseProgressiveNumbers<
+  T extends { id: string; progressiveNumber?: string; purchaseDate?: string; purchaseTime?: string; createdAt?: string }
+>(purchases: T[]): T[] {
+  if (!Array.isArray(purchases) || purchases.length === 0) return [];
+  const missing = purchases.filter(
+    (item) => !sanitizeUsedPurchaseProgressiveNumber(item.progressiveNumber)
+  );
+  if (missing.length === 0) return purchases;
+
+  const used = new Set<number>();
+  for (const item of purchases) {
+    const n = extractProgressiveInteger(item.progressiveNumber);
+    if (n !== null) used.add(n);
+  }
+
+  const missingOrdered = [...missing].sort((a, b) => {
+    const aKey = `${a.purchaseDate || ''} ${a.purchaseTime || ''} ${a.createdAt || ''}`;
+    const bKey = `${b.purchaseDate || ''} ${b.purchaseTime || ''} ${b.createdAt || ''}`;
+    return aKey.localeCompare(bKey);
+  });
+
+  const assignedById = new Map<string, string>();
+  let nextNum = 1;
+  for (const item of missingOrdered) {
+    while (used.has(nextNum)) nextNum += 1;
+    used.add(nextNum);
+    assignedById.set(item.id, String(nextNum));
+    nextNum += 1;
+  }
+
+  return purchases.map((item) => {
+    const assigned = assignedById.get(item.id);
+    return assigned ? { ...item, progressiveNumber: assigned } : item;
+  });
 }
 
 

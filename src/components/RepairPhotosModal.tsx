@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Camera, Download, ImageOff, Trash2, X, ZoomIn } from 'lucide-react';
+import { formatSafeItalianDateTime } from '../../shared/logic';
 import type { DevicePhoto } from '../../shared/types';
 
 interface RepairPhotosModalProps {
@@ -133,7 +134,7 @@ export function RepairPhotosModal({
               </div>
               <p className="text-center text-xs text-slate-500 dark:text-slate-400">
                 {previewPhoto.name} · Caricata il{' '}
-                {new Date(previewPhoto.addedAt).toLocaleString('it-IT')}
+                {formatSafeItalianDateTime(previewPhoto.addedAt)}
               </p>
             </div>
           ) : photos.length === 0 ? (
@@ -188,7 +189,7 @@ export function RepairPhotosModal({
                         {photo.name}
                       </p>
                       <p className="text-[10px] text-slate-400 dark:text-slate-500">
-                        {new Date(photo.addedAt).toLocaleString('it-IT', {
+                        {formatSafeItalianDateTime(photo.addedAt, {
                           day: '2-digit',
                           month: '2-digit',
                           hour: '2-digit',

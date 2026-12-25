@@ -3,27 +3,75 @@ import express from 'express';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
-import { createServer as createViteServer } from 'vite';
+import zlib from 'node:zlib';
+import {
+  analyzeImportedColumns,
+  isSupportedRepairImportFilename,
+  parseRepairImportFileBytes,
+} from './shared/repairImportExport';
+import {
+  generatePrinterTestPagePdf,
+  generateReceiptPdf,
+} from './shared/receiptPdf';
+import {
+  discoverSystemPrinters,
+  sendPdfToSystemPrinter,
+} from './server/printerService';
+import {
+  extractLanIpv4Addresses,
+  formatLanStartupBanner,
+  openUrlInDefaultBrowser,
+} from './server/lan';
+import {
+  canLaunchNativeFolderPicker,
+  createSubfolderInDir,
+  listServerFolders,
+  openNativeOsFolderPicker,
+} from './server/folderPicker';
+import {
+  buildPatternSessionUrls,
+  createRemoteCustomerTunnelManager,
+  isPrivateOrLocalHostname,
+  normalizePublicBaseUrl,
+  REMOTE_CLIENT_IP_HEADER,
+  REMOTE_GATEWAY_SECRET_HEADER,
+} from './server/remoteTunnel';
 import type {
   Appointment,
-  AutoBackupScope,
   Customer,
   DevicePhoto,
   OperationLogEntry,
   OperationLogType,
   OperatorRole,
+  Reminder,
   RepairAttachment,
   RepairTicket,
   ShopSettings,
   SparePart,
+  UsedPurchase,
+  UsedPurchaseDocumentAttachment,
 } from './shared/types';
 import {
+  DEFAULT_DELIVERED_ACCESSORIES,
+  MAX_USED_PURCHASE_DOCUMENTS,
+  PRINT_PROFILE_META,
   appendStatusHistoryIfChanged,
+  canTransitionRepairToStatus,
+  composeCounterOrderCustomerName,
   findCustomerForAppointment,
+  findNextUsedPurchaseProgressiveNumber,
   getEffectiveOperationLog,
   getItalianDateInputValue,
+  getPrintProfileForDocument,
+  hasDuplicateUsedPurchaseProgressiveNumber,
   isAccessoryOrder,
+  isDeliveredRepairStatus,
+  isValidPrintProfileKey,
+  isValidUsedPurchaseDocumentDataUrl,
+  sanitizeDeliveryTimeInput,
+  sanitizeSpareStatusForItemType,
   isValidEmailFormat,
   normalizeAutoBackupSettings,
   normalizeCustomerFields,
@@ -36,20 +84,28 @@ import {
   normalizeHiddenRepairPartPresets,
   normalizeHiddenSpareCategories,
   normalizeHiddenSpareQualities,
+  normalizePrintProfileConfig,
+  normalizePrintSettings,
   normalizeQuickFaults,
   normalizeQuoteColumns,
   normalizeReceiptConditions,
   normalizeRepairPartPresets,
   normalizeSpareCategories,
   normalizeSpareQualities,
+  normalizeUsedPurchasePaymentMethod,
+  normalizeUsedValuationLinks,
   normalizeWhatsAppTemplates,
   resolveTechnicianSignatureForReceipt,
+  sanitizeBackupFolderPath,
   sanitizeCustomerCustomFields,
   sanitizeEuroAmount,
   sanitizeImeiOrSerial,
   sanitizeIsoDateInput,
+  sanitizeSafeDatabaseText,
+  sanitizeSafeFilename,
   sanitizeShopLogoDataUrl,
   sanitizeUnlockPattern,
+  sanitizeUsedPurchaseProgressiveNumber,
   splitCustomerFullName,
 } from './shared/logic';
 import { normalizeAppTheme } from './shared/theme';
@@ -60,6 +116,7 @@ import {
   isAdminPasswordRateLimited,
   isLoginRateLimited,
   needsInitialSetup,
+  pruneExpiredAuthRateLimits,
   recordAdminPasswordFailure,
   recordLoginFailure,
   requireAdmin,
@@ -69,7 +126,24 @@ import {
   type AuthenticatedRequest,
 } from './server/auth';
 import { db } from './server/db';
+import {
+  activateLicenseOnThisInstallation,
+  authenticateVendorManager,
+  clearLicenseAttemptFailures,
+  createNewLicenseRecord,
+  evaluateLicenseRecordForInstallation,
+  getLocalLicenseGateStatus,
+  getVendorMasterPasscode,
+  invalidateRemoteLicenseCache,
+  isLicenseRateLimited,
+  recordLicenseAttemptFailure,
+  requireActiveLicense,
+  requireLicenseManager,
+  updateExistingLicenseRecord,
+} from './server/licenseService';
+import { getMimeTypeForMediaFilename } from './server/mediaStore';
 import { realtimeHub } from './server/ws';
+import { isValidSerialFormat, normalizeSerialKey } from './shared/license';
 
 function resolvePort(): number {
   const portFlagIdx = process.argv.indexOf('--port');
@@ -77,16 +151,52 @@ function resolvePort(): number {
     const cliPort = Number.parseInt(process.argv[portFlagIdx + 1], 10);
     if (Number.isFinite(cliPort) && cliPort > 0) return cliPort;
   }
-  const envPort = Number.parseInt(process.env.PORT || '3000', 10);
-  return Number.isFinite(envPort) && envPort > 0 ? envPort : 3000;
+  const envPort = Number.parseInt(process.env.PORT || '', 10);
+  const nginxPort = Number.parseInt(process.env.NGINX_PORT || '', 10);
+  const defaultAppPort = Number.parseInt(process.env.DEFAULT_APP_PORT || '3000', 10);
+  if (
+    Number.isFinite(envPort) &&
+    envPort > 0 &&
+    (!Number.isFinite(nginxPort) || envPort !== nginxPort)
+  ) {
+    return envPort;
+  }
+  return Number.isFinite(defaultAppPort) && defaultAppPort > 0 ? defaultAppPort : 3000;
 }
 
 const PORT = resolvePort();
-const SAFE_RASTER_PHOTO_REGEX = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
-const SAFE_ATTACHMENT_DATA_URL_REGEX = /^data:(image\/(?:png|jpeg|jpg|webp|gif)|application\/pdf);base64,[A-Za-z0-9+/=]+$/;
+const SAFE_RASTER_PHOTO_REGEX =
+  /^(?:data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+|\/api\/media\/[a-f0-9]{32}\.(?:png|jpg|jpeg|webp|gif))$/;
+const SAFE_ATTACHMENT_DATA_URL_REGEX =
+  /^data:(image\/(?:png|jpeg|jpg|webp|gif)|application\/pdf);base64,[A-Za-z0-9+/=]+$/;
+const SAFE_INTERNAL_ATTACHMENT_MEDIA_REGEX = /^\/api\/media\/([a-f0-9]{32}\.(?:png|jpg|jpeg|webp|gif|pdf))$/;
+const SAFE_INTERNAL_PNG_SIGNATURE_REGEX = /^\/api\/media\/[a-f0-9]{32}\.png$/;
 const MAX_PHOTO_DATA_URL_LENGTH = 3_000_000;
 const MAX_ATTACHMENT_DATA_URL_LENGTH = 7_000_000;
 const ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+function resolveAllowedAttachmentMime(value: string): string | null {
+  const dataMatch = SAFE_ATTACHMENT_DATA_URL_REGEX.exec(value);
+  if (dataMatch) {
+    return dataMatch[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : dataMatch[1].toLowerCase();
+  }
+  const mediaMatch = SAFE_INTERNAL_ATTACHMENT_MEDIA_REGEX.exec(value);
+  if (mediaMatch) {
+    return getMimeTypeForMediaFilename(mediaMatch[1]);
+  }
+  return null;
+}
+
+function isAllowedPngSignatureInput(value: unknown, maxLength: number): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (SAFE_INTERNAL_PNG_SIGNATURE_REGEX.test(trimmed)) return true;
+  return (
+    trimmed.length >= 100 &&
+    trimmed.length <= maxLength &&
+    /^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(trimmed)
+  );
+}
 const VALID_SPARE_STATUSES = new Set([
   'da_ordinare',
   'ordinato',
@@ -97,25 +207,507 @@ const VALID_SPARE_STATUSES = new Set([
 const VALID_APPOINTMENT_STATUSES = new Set(['confermato', 'in_attesa', 'completato', 'annullato']);
 
 function asString(value: unknown, fallback = ''): string {
-  return typeof value === 'string' ? value : fallback;
+  return typeof value === 'string'
+    ? sanitizeSafeDatabaseText(value, { multiline: true, strictTicketMode: false })
+    : fallback;
+}
+
+function asSafeTicketText(
+  value: unknown,
+  fallback = '',
+  options?: { multiline?: boolean; allowUnlockSymbols?: boolean; maxLength?: number }
+): string {
+  const base = typeof value === 'string' ? value : fallback;
+  const cleaned = sanitizeSafeDatabaseText(base, {
+    multiline: options?.multiline === true,
+    strictTicketMode: true,
+    allowUnlockSymbols: options?.allowUnlockSymbols === true,
+  });
+  return typeof options?.maxLength === 'number' ? cleaned.slice(0, options.maxLength) : cleaned;
 }
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '15mb' }));
-
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+  const isProd = process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
+  const remoteTunnelManager = createRemoteCustomerTunnelManager({
+    localPort: PORT,
+    isProd,
   });
 
-  // Auth endpoints
-  app.get('/api/auth/status', (_req, res) => {
+  // Express 4 does not automatically forward rejected Promises from async route handlers.
+  // Wrap route verb registrations so every async route safely forwards errors to our JSON error handler.
+  const wrapRouteHandler = (handler: unknown): unknown => {
+    if (typeof handler !== 'function' || handler.length >= 4) return handler;
+    return function asyncSafeHandler(
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) {
+      try {
+        const result = (handler as express.RequestHandler)(req, res, next) as unknown;
+        if (result && typeof (result as Promise<unknown>).catch === 'function') {
+          (result as Promise<unknown>).catch(next);
+        }
+      } catch (err) {
+        next(err);
+      }
+    };
+  };
+  for (const method of ['get', 'post', 'put', 'patch', 'delete'] as const) {
+    const original = app[method].bind(app) as (...args: unknown[]) => unknown;
+    (app as unknown as Record<string, (...args: unknown[]) => unknown>)[method] = (
+      ...args: unknown[]
+    ) => {
+      if (method === 'get' && args.length === 1) {
+        return original(...args);
+      }
+      const [routePath, ...handlers] = args;
+      return original(routePath, ...handlers.map(wrapRouteHandler));
+    };
+  }
+
+  app.disable('x-powered-by');
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  });
+  app.use(express.json({ limit: '50mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      storageEngine: 'sqlite',
+      appVersion: process.env.APP_VERSION || '1.0.0',
+    });
+  });
+
+  // Externalized binary media files (photos, PDF attachments, signatures, shop logo)
+  // Secured by 128-bit HMAC capability filenames, strict regex + path confinement, and safe MIME/CSP headers
+  app.get('/api/media/:filename', (req, res) => {
+    const filename = typeof req.params.filename === 'string' ? req.params.filename : '';
+    const mimeType = getMimeTypeForMediaFilename(filename);
+    if (!mimeType) {
+      res.status(404).json({ error: 'File allegato non trovato.' });
+      return;
+    }
+    const filePath = db.resolveMediaFilePath(filename);
+    if (!filePath) {
+      res.status(404).json({ error: 'File allegato non trovato.' });
+      return;
+    }
+    res.setHeader('Content-Type', mimeType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'none'; img-src 'self'; object-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+    );
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('Content-Disposition', 'inline');
+    res.sendFile(filePath);
+  });
+
+  // Auth & License status endpoint (always accessible before activation/login)
+  app.get('/api/auth/status', async (_req, res) => {
     const settings = db.getData().settings;
+    const license = await getLocalLicenseGateStatus();
     res.json({
       needsSetup: needsInitialSetup(),
       shopName: settings.shopName,
       theme: normalizeAppTheme(settings.theme),
+      license,
     });
+  });
+
+  // License gate & remote activation/verification endpoints
+  app.get('/api/licenses/status', async (req, res) => {
+    const forceRemoteRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const status = await getLocalLicenseGateStatus({ forceRemoteRefresh });
+    res.json(status);
+  });
+
+  app.post('/api/licenses/activate', async (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    const rateKey = `activate:${clientIp}`;
+    if (isLicenseRateLimited(rateKey)) {
+      res.status(429).json({
+        error: 'Troppi tentativi di attivazione falliti. Attendi qualche minuto prima di riprovare.',
+      });
+      return;
+    }
+
+    const rawSerial = typeof req.body?.serialKey === 'string' ? req.body.serialKey : '';
+    const label = typeof req.body?.label === 'string' ? req.body.label : undefined;
+    const remoteInstallationId =
+      typeof req.body?.installationId === 'string' ? req.body.installationId.trim() : '';
+
+    // Remote client mode: another sold copy validating & binding against this vendor license server
+    if (remoteInstallationId.length > 0) {
+      if (remoteInstallationId.length < 8 || remoteInstallationId.length > 120) {
+        recordLicenseAttemptFailure(rateKey);
+        res.status(400).json({ valid: false, error: 'Identificativo postazione non valido.' });
+        return;
+      }
+      const normalized = normalizeSerialKey(rawSerial);
+      if (!isValidSerialFormat(normalized)) {
+        recordLicenseAttemptFailure(rateKey);
+        res.status(400).json({
+          valid: false,
+          reason: 'invalid_format',
+          message: 'Formato seriale non valido. Usa il formato RSFT-XXXX-XXXX-XXXX-XXXX.',
+        });
+        return;
+      }
+      const record = db.findLicenseBySerial(normalized);
+      const evaluation = evaluateLicenseRecordForInstallation(record, remoteInstallationId, {
+        bindIfAllowed: true,
+        label,
+      });
+      if (evaluation.valid && evaluation.updatedRecord) {
+        db.upsertLicense(evaluation.updatedRecord);
+        clearLicenseAttemptFailures(rateKey);
+        res.json({
+          valid: true,
+          license: evaluation.summary ?? null,
+        });
+        return;
+      }
+      recordLicenseAttemptFailure(rateKey);
+      res.status(403).json({
+        valid: false,
+        reason: evaluation.reason,
+        message: evaluation.message || 'Attivazione seriale non consentita.',
+        license: evaluation.summary ?? null,
+      });
+      return;
+    }
+
+    // Local installation activation mode
+    const status = await activateLicenseOnThisInstallation(rawSerial, label);
+    if (!status.valid) {
+      recordLicenseAttemptFailure(rateKey);
+      res.status(403).json({
+        error: status.message || 'Codice seriale non valido o non attivo.',
+        ...status,
+      });
+      return;
+    }
+    clearLicenseAttemptFailures(rateKey);
+    res.json(status);
+  });
+
+  app.post('/api/licenses/verify', (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    const rateKey = `verify:${clientIp}`;
+    if (isLicenseRateLimited(rateKey)) {
+      res.status(429).json({
+        valid: false,
+        error: 'Troppi tentativi di verifica licenza. Riprova tra qualche minuto.',
+      });
+      return;
+    }
+
+    const rawSerial = typeof req.body?.serialKey === 'string' ? req.body.serialKey : '';
+    const installationId =
+      typeof req.body?.installationId === 'string' ? req.body.installationId.trim() : '';
+    const normalized = normalizeSerialKey(rawSerial);
+
+    if (!isValidSerialFormat(normalized) || installationId.length < 8 || installationId.length > 120) {
+      recordLicenseAttemptFailure(rateKey);
+      res.status(400).json({
+        valid: false,
+        reason: 'invalid_format',
+        message: 'Parametri di verifica licenza non validi.',
+      });
+      return;
+    }
+
+    const record = db.findLicenseBySerial(normalized);
+    const evaluation = evaluateLicenseRecordForInstallation(record, installationId, {
+      bindIfAllowed: false,
+    });
+    if (!evaluation.valid || !record) {
+      recordLicenseAttemptFailure(rateKey);
+      res.status(403).json({
+        valid: false,
+        reason: evaluation.reason,
+        message: evaluation.message || 'Licenza non valida.',
+        license: evaluation.summary ?? null,
+      });
+      return;
+    }
+
+    const boundIndex = record.boundInstallations.findIndex(
+      (item) => item.installationId === installationId
+    );
+    if (boundIndex === -1) {
+      recordLicenseAttemptFailure(rateKey);
+      res.status(403).json({
+        valid: false,
+        reason: 'not_found',
+        message: 'Questa postazione non risulta ancora attivata per il seriale indicato.',
+        license: evaluation.summary ?? null,
+      });
+      return;
+    }
+
+    // Refresh lastSeenAt at most every 5 minutes to keep disk writes minimal
+    const lastSeenMs = Date.parse(record.boundInstallations[boundIndex].lastSeenAt || '');
+    const nowIso = new Date().toISOString();
+    if (!Number.isFinite(lastSeenMs) || Date.now() - lastSeenMs > 5 * 60_000) {
+      const nextBindings = [...record.boundInstallations];
+      nextBindings[boundIndex] = {
+        ...nextBindings[boundIndex],
+        lastSeenAt: nowIso,
+      };
+      db.upsertLicense({
+        ...record,
+        boundInstallations: nextBindings,
+        updatedAt: nowIso,
+      });
+    }
+
+    clearLicenseAttemptFailures(rateKey);
+    res.json({
+      valid: true,
+      license: evaluation.summary ?? null,
+    });
+  });
+
+  app.post('/api/licenses/vendor-auth', async (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    const rateKey = `vendor:${clientIp}`;
+    if (isLicenseRateLimited(rateKey)) {
+      res.status(429).json({
+        error: 'Troppi tentativi falliti nell’area gestione licenze. Attendi qualche minuto.',
+      });
+      return;
+    }
+
+    // First-run bootstrap: if no operators and no master passcode exist yet, allow creating the initial admin
+    if (req.body?.setupAdmin && needsInitialSetup() && getVendorMasterPasscode().length === 0) {
+      const { username, displayName, password } = req.body.setupAdmin ?? {};
+      if (
+        typeof username !== 'string' ||
+        username.trim().length < 2 ||
+        typeof displayName !== 'string' ||
+        displayName.trim().length < 2 ||
+        typeof password !== 'string' ||
+        password.length < 6
+      ) {
+        res.status(400).json({
+          error: 'Inserisci nome amministratore, username e password (minimo 6 caratteri).',
+        });
+        return;
+      }
+      try {
+        const operator = await db.createOperator({
+          username,
+          displayName,
+          role: 'admin',
+          password,
+        });
+        const token = signSessionToken({
+          operatorId: operator.id,
+          username: operator.username,
+          displayName: operator.displayName,
+          role: operator.role,
+        });
+        clearLicenseAttemptFailures(rateKey);
+        res.status(201).json({
+          token,
+          displayName: operator.displayName,
+          mode: 'admin',
+        });
+        return;
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Errore creazione account amministratore.',
+        });
+        return;
+      }
+    }
+
+    const result = authenticateVendorManager({
+      masterPasscode: typeof req.body?.masterPasscode === 'string' ? req.body.masterPasscode : undefined,
+      username: typeof req.body?.username === 'string' ? req.body.username : undefined,
+      password: typeof req.body?.password === 'string' ? req.body.password : undefined,
+    });
+
+    if (!result) {
+      recordLicenseAttemptFailure(rateKey);
+      res.status(401).json({ error: 'Credenziali gestore licenze non valide.' });
+      return;
+    }
+
+    clearLicenseAttemptFailures(rateKey);
+    res.json(result);
+  });
+
+  app.post('/api/licenses/deactivate', requireLicenseManager, async (req: AuthenticatedRequest, res) => {
+    const activeSerial = db.getActiveLicenseSerial();
+    const installationId = db.getOrCreateInstallationId();
+    const shouldUnbind = req.body?.unbindThisInstallation !== false;
+
+    if (shouldUnbind && activeSerial) {
+      const existing = db.findLicenseBySerial(activeSerial);
+      if (existing) {
+        const filtered = existing.boundInstallations.filter(
+          (item) => item.installationId !== installationId
+        );
+        if (filtered.length !== existing.boundInstallations.length) {
+          db.upsertLicense({
+            ...existing,
+            boundInstallations: filtered,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
+    }
+
+    db.setActiveLicenseSerial('');
+    invalidateRemoteLicenseCache();
+    const status = await getLocalLicenseGateStatus();
+    res.json(status);
+  });
+
+  // Commercial License & Serial Management API (admin / vendor only)
+  app.get('/api/admin/licenses', requireLicenseManager, async (_req: AuthenticatedRequest, res) => {
+    const licenses = db.listLicenses();
+    const status = await getLocalLicenseGateStatus();
+    res.json({ licenses, status });
+  });
+
+  app.post('/api/admin/licenses', requireLicenseManager, async (req: AuthenticatedRequest, res) => {
+    try {
+      let record = createNewLicenseRecord({
+        customerName: req.body?.customerName,
+        customerCompany: req.body?.customerCompany,
+        customerEmail: req.body?.customerEmail,
+        customerPhone: req.body?.customerPhone,
+        customerVat: req.body?.customerVat,
+        plan: req.body?.plan,
+        status: req.body?.status,
+        maxActivations: req.body?.maxActivations,
+        expiresAt: req.body?.expiresAt,
+        notes: req.body?.notes,
+        customSerialKey: req.body?.customSerialKey,
+        createdBy: req.operator?.displayName || 'Amministratore',
+      });
+
+      if (req.body?.activateLocally === true) {
+        const activation = await activateLicenseOnThisInstallation(
+          record.serialKey,
+          typeof req.body?.installationLabel === 'string' ? req.body.installationLabel : undefined
+        );
+        if (activation.valid) {
+          record = db.findLicenseById(record.id) || record;
+        }
+      }
+
+      const status = await getLocalLicenseGateStatus();
+      res.status(201).json({ record, status });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Errore creazione codice seriale.',
+      });
+    }
+  });
+
+  app.put('/api/admin/licenses/:id', requireLicenseManager, async (req: AuthenticatedRequest, res) => {
+    const id = typeof req.params.id === 'string' ? req.params.id : '';
+    const existing = db.findLicenseById(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Licenza non trovata.' });
+      return;
+    }
+    try {
+      const record = updateExistingLicenseRecord(existing, {
+        customerName: req.body?.customerName,
+        customerCompany: req.body?.customerCompany,
+        customerEmail: req.body?.customerEmail,
+        customerPhone: req.body?.customerPhone,
+        customerVat: req.body?.customerVat,
+        plan: req.body?.plan,
+        status: req.body?.status,
+        maxActivations: req.body?.maxActivations,
+        expiresAt: req.body?.expiresAt,
+        notes: req.body?.notes,
+      });
+      invalidateRemoteLicenseCache();
+      const status = await getLocalLicenseGateStatus();
+      res.json({ record, status });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Errore aggiornamento licenza.',
+      });
+    }
+  });
+
+  app.patch('/api/admin/licenses/:id/status', requireLicenseManager, async (req: AuthenticatedRequest, res) => {
+    const id = typeof req.params.id === 'string' ? req.params.id : '';
+    const existing = db.findLicenseById(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Licenza non trovata.' });
+      return;
+    }
+    const nextStatus = req.body?.status;
+    if (nextStatus !== 'attivo' && nextStatus !== 'sospeso' && nextStatus !== 'revocato') {
+      res.status(400).json({ error: 'Stato licenza non valido.' });
+      return;
+    }
+    const record = updateExistingLicenseRecord(existing, { status: nextStatus });
+    invalidateRemoteLicenseCache();
+    const status = await getLocalLicenseGateStatus();
+    res.json({ record, status });
+  });
+
+  app.post('/api/admin/licenses/:id/unbind', requireLicenseManager, async (req: AuthenticatedRequest, res) => {
+    const id = typeof req.params.id === 'string' ? req.params.id : '';
+    const existing = db.findLicenseById(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Licenza non trovata.' });
+      return;
+    }
+    const targetInstallationId =
+      typeof req.body?.installationId === 'string' ? req.body.installationId.trim() : '';
+    const nextBindings = targetInstallationId
+      ? existing.boundInstallations.filter((item) => item.installationId !== targetInstallationId)
+      : [];
+    const record = db.upsertLicense({
+      ...existing,
+      boundInstallations: nextBindings,
+      updatedAt: new Date().toISOString(),
+    });
+    invalidateRemoteLicenseCache();
+    const status = await getLocalLicenseGateStatus();
+    res.json({ record, status });
+  });
+
+  app.delete('/api/admin/licenses/:id', requireLicenseManager, async (req: AuthenticatedRequest, res) => {
+    const id = typeof req.params.id === 'string' ? req.params.id : '';
+    const existing = db.findLicenseById(id);
+    if (!existing) {
+      res.status(404).json({ error: 'Licenza non trovata.' });
+      return;
+    }
+    db.deleteLicense(id);
+    if (db.getActiveLicenseSerial() === existing.serialKey) {
+      db.setActiveLicenseSerial('');
+    }
+    invalidateRemoteLicenseCache();
+    const status = await getLocalLicenseGateStatus();
+    res.json({ ok: true, status });
+  });
+
+  // Enforce active valid software license on all protected auth & workspace APIs
+  // (Public QR customer endpoints under /api/public/* remain accessible for active customer sessions)
+  app.use('/api', (req, res, next) => {
+    if (req.path.startsWith('/public/')) {
+      next();
+      return;
+    }
+    requireActiveLicense(req, res, next).catch(next);
   });
 
   app.post('/api/auth/setup', async (req, res) => {
@@ -161,8 +753,9 @@ async function startServer() {
       res.status(400).json({ error: 'Credenziali mancanti' });
       return;
     }
-    const rateKey = `${req.ip || 'unknown'}:${username.trim().toLowerCase()}`;
-    if (isLoginRateLimited(rateKey)) {
+    const clientIp = req.ip || 'unknown';
+    const rateKey = `${clientIp}:${username.trim().toLowerCase()}`;
+    if (isLoginRateLimited(rateKey, clientIp)) {
       res.status(429).json({
         error: 'Troppi tentativi di accesso falliti. Attendi qualche minuto prima di riprovare.',
       });
@@ -170,7 +763,7 @@ async function startServer() {
     }
     const auth = authenticateCredentials(username, password);
     if (!auth) {
-      recordLoginFailure(rateKey);
+      recordLoginFailure(rateKey, clientIp);
       res.status(401).json({ error: 'Username o password non validi' });
       return;
     }
@@ -198,17 +791,40 @@ async function startServer() {
     return expiredIds;
   };
 
+  const pruneExpiredCompletedRemindersAndBroadcast = async () => {
+    const expiredIds = await db.pruneExpiredCompletedReminders();
+    for (const id of expiredIds) {
+      realtimeHub.broadcast({ type: 'reminder:deleted', id });
+    }
+    return expiredIds;
+  };
+
   // Bootstrap snapshot for authenticated workstation (completes due auto-backup on app startup)
   app.get('/api/bootstrap', requireAuth, async (_req, res) => {
-    await pruneExpiredCompletedAppointmentsAndBroadcast();
-    await pruneExpiredDeliveredOrdersAndBroadcast();
-    const startupBackup = await db.runScheduledBackupIfDue('startup');
+    try {
+      await pruneExpiredCompletedAppointmentsAndBroadcast();
+      await pruneExpiredDeliveredOrdersAndBroadcast();
+      await pruneExpiredCompletedRemindersAndBroadcast();
+    } catch (err) {
+      console.error('[Bootstrap] Errore pulizia scadenze:', err);
+    }
+    let startupBackup = null;
+    try {
+      startupBackup = await db.runScheduledBackupIfDue('startup');
+      if (startupBackup) {
+        realtimeHub.broadcast({ type: 'settings:updated', settings: db.getData().settings });
+      }
+    } catch (err) {
+      console.error('[Bootstrap] Backup automatico all’avvio non riuscito:', err);
+    }
     const data = db.getData();
     res.json({
       repairs: data.repairs,
       customers: data.customers,
       spares: data.spares,
       appointments: data.appointments,
+      reminders: data.reminders,
+      usedPurchases: data.usedPurchases,
       settings: data.settings,
       operators: db.getOperatorsSafe(),
       nasInfo: db.getNasInfo(),
@@ -227,12 +843,12 @@ async function startServer() {
       rawPrefill && typeof rawPrefill === 'object'
         ? {
             id: typeof rawPrefill.id === 'string' ? rawPrefill.id : '',
-            firstName: typeof rawPrefill.firstName === 'string' ? rawPrefill.firstName : '',
-            lastName: typeof rawPrefill.lastName === 'string' ? rawPrefill.lastName : '',
-            phone: typeof rawPrefill.phone === 'string' ? rawPrefill.phone : '',
-            phone2: typeof rawPrefill.phone2 === 'string' ? rawPrefill.phone2 : '',
-            email: typeof rawPrefill.email === 'string' ? rawPrefill.email : '',
-            notes: typeof rawPrefill.notes === 'string' ? rawPrefill.notes : '',
+            firstName: asSafeTicketText(rawPrefill.firstName, '', { maxLength: 120 }),
+            lastName: asSafeTicketText(rawPrefill.lastName, '', { maxLength: 120 }),
+            phone: asSafeTicketText(rawPrefill.phone, '', { maxLength: 60 }),
+            phone2: asSafeTicketText(rawPrefill.phone2, '', { maxLength: 60 }),
+            email: asSafeTicketText(rawPrefill.email, '', { maxLength: 160 }),
+            notes: asSafeTicketText(rawPrefill.notes, '', { multiline: true, maxLength: 1000 }),
           }
         : undefined;
 
@@ -240,22 +856,13 @@ async function startServer() {
     const prefillDevice =
       rawDevicePrefill && typeof rawDevicePrefill === 'object'
         ? {
-            deviceType:
-              typeof rawDevicePrefill.deviceType === 'string'
-                ? rawDevicePrefill.deviceType.trim().slice(0, 80)
-                : '',
-            brand:
-              typeof rawDevicePrefill.brand === 'string'
-                ? rawDevicePrefill.brand.trim().slice(0, 80)
-                : '',
-            model:
-              typeof rawDevicePrefill.model === 'string'
-                ? rawDevicePrefill.model.trim().slice(0, 120)
-                : '',
-            reportedIssue:
-              typeof rawDevicePrefill.reportedIssue === 'string'
-                ? rawDevicePrefill.reportedIssue.trim().slice(0, 500)
-                : '',
+            deviceType: asSafeTicketText(rawDevicePrefill.deviceType, '', { maxLength: 80 }).trim(),
+            brand: asSafeTicketText(rawDevicePrefill.brand, '', { maxLength: 80 }).trim(),
+            model: asSafeTicketText(rawDevicePrefill.model, '', { maxLength: 120 }).trim(),
+            reportedIssue: asSafeTicketText(rawDevicePrefill.reportedIssue, '', {
+              multiline: true,
+              maxLength: 500,
+            }).trim(),
           }
         : undefined;
 
@@ -282,18 +889,60 @@ async function startServer() {
     const existing = body.id ? existingData.repairs.find((r) => r.id === body.id) : undefined;
     const operatorName = req.operator?.displayName || 'Operatore';
 
-    const nextFirstName = asString(body.customerFirstName, existing?.customerFirstName ?? '').trim();
-    const nextLastName = asString(body.customerLastName, existing?.customerLastName ?? '').trim();
-    const nextPhone = asString(body.customerPhone, existing?.customerPhone ?? '').trim();
-    const nextPhone2 = asString(body.customerPhone2, existing?.customerPhone2 ?? '').trim();
+    const nextFirstName = asSafeTicketText(
+      body.customerFirstName,
+      existing?.customerFirstName ?? '',
+      { maxLength: 120 }
+    ).trim();
+    const nextLastName = asSafeTicketText(
+      body.customerLastName,
+      existing?.customerLastName ?? '',
+      { maxLength: 120 }
+    ).trim();
+    const nextPhone = asSafeTicketText(body.customerPhone, existing?.customerPhone ?? '', {
+      maxLength: 60,
+    }).trim();
+    const nextPhone2 = asSafeTicketText(body.customerPhone2, existing?.customerPhone2 ?? '', {
+      maxLength: 60,
+    }).trim();
     const nextEmail = normalizeEmailAddress(
-      asString(body.customerEmail, existing?.customerEmail ?? '')
+      asSafeTicketText(body.customerEmail, existing?.customerEmail ?? '', { maxLength: 160 })
     );
     if (!isValidEmailFormat(nextEmail)) {
       res.status(400).json({ error: 'Formato e-mail non valido: usa la forma nome@dominio.it' });
       return;
     }
-    const nextCustomerNotes = asString(body.customerNotes, existing?.customerNotes ?? '').trim();
+
+    const nextStatusId =
+      body.statusId || existing?.statusId || existingData.settings.statuses[0]?.id || 'attesa';
+    const previousStatusId = existing ? existing.statusId : null;
+    const nextImeiOrSerial = sanitizeImeiOrSerial(
+      asSafeTicketText(body.imeiOrSerial, existing?.imeiOrSerial ?? '', { maxLength: 120 })
+    );
+    const nextStatusConfig =
+      existingData.settings.statuses.find((s) => s.id === nextStatusId) ?? nextStatusId;
+    const previousStatusConfig = previousStatusId
+      ? existingData.settings.statuses.find((s) => s.id === previousStatusId) ?? previousStatusId
+      : null;
+    const isEnteringDelivered =
+      isDeliveredRepairStatus(nextStatusConfig) &&
+      (!existing || !isDeliveredRepairStatus(previousStatusConfig));
+    if (isEnteringDelivered) {
+      const statusGuard = canTransitionRepairToStatus(
+        { imeiOrSerial: nextImeiOrSerial },
+        nextStatusConfig
+      );
+      if (!statusGuard.allowed) {
+        res.status(400).json({ error: statusGuard.reason });
+        return;
+      }
+    }
+
+    const nextCustomerNotes = asSafeTicketText(
+      body.customerNotes,
+      existing?.customerNotes ?? '',
+      { multiline: true, maxLength: 2000 }
+    ).trim();
 
     let customerId = body.customerId ?? existing?.customerId ?? '';
     if (nextFirstName && nextLastName && nextPhone) {
@@ -339,8 +988,6 @@ async function startServer() {
       }
     }
 
-    const nextStatusId = body.statusId || existing?.statusId || existingData.settings.statuses[0]?.id || 'attesa';
-    const previousStatusId = existing ? existing.statusId : null;
     const baseHistory = existing ? existing.statusHistory : body.statusHistory || [];
     const statusHistory = appendStatusHistoryIfChanged(
       baseHistory,
@@ -358,17 +1005,35 @@ async function startServer() {
       id: existing?.id || body.id || `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       ticketNumber,
       customerId: customerId || existing?.customerId || '',
-      customerFirstName: asString(body.customerFirstName, existing?.customerFirstName ?? ''),
-      customerLastName: asString(body.customerLastName, existing?.customerLastName ?? ''),
-      customerPhone: asString(body.customerPhone, existing?.customerPhone ?? ''),
-      customerPhone2: asString(body.customerPhone2, existing?.customerPhone2 ?? ''),
+      customerFirstName: asSafeTicketText(
+        body.customerFirstName,
+        existing?.customerFirstName ?? '',
+        { maxLength: 120 }
+      ),
+      customerLastName: asSafeTicketText(
+        body.customerLastName,
+        existing?.customerLastName ?? '',
+        { maxLength: 120 }
+      ),
+      customerPhone: asSafeTicketText(body.customerPhone, existing?.customerPhone ?? '', {
+        maxLength: 60,
+      }),
+      customerPhone2: asSafeTicketText(body.customerPhone2, existing?.customerPhone2 ?? '', {
+        maxLength: 60,
+      }),
       customerEmail: nextEmail,
-      customerNotes: asString(body.customerNotes, existing?.customerNotes ?? ''),
-      deviceType: asString(body.deviceType, existing?.deviceType ?? ''),
-      brand: asString(body.brand, existing?.brand ?? ''),
-      model: asString(body.model, existing?.model ?? ''),
-      imeiOrSerial: sanitizeImeiOrSerial(asString(body.imeiOrSerial, existing?.imeiOrSerial ?? '')),
-      unlockCode: asString(body.unlockCode, existing?.unlockCode ?? ''),
+      customerNotes: asSafeTicketText(body.customerNotes, existing?.customerNotes ?? '', {
+        multiline: true,
+        maxLength: 2000,
+      }),
+      deviceType: asSafeTicketText(body.deviceType, existing?.deviceType ?? '', { maxLength: 80 }),
+      brand: asSafeTicketText(body.brand, existing?.brand ?? '', { maxLength: 100 }),
+      model: asSafeTicketText(body.model, existing?.model ?? '', { maxLength: 160 }),
+      imeiOrSerial: nextImeiOrSerial,
+      unlockCode: asSafeTicketText(body.unlockCode, existing?.unlockCode ?? '', {
+        allowUnlockSymbols: true,
+        maxLength: 120,
+      }),
       unlockCodePrivacy:
         typeof body.unlockCodePrivacy === 'boolean'
           ? body.unlockCodePrivacy
@@ -376,14 +1041,15 @@ async function startServer() {
       unlockPattern: sanitizeUnlockPattern(
         body.unlockPattern !== undefined ? body.unlockPattern : existing?.unlockPattern
       ),
-      deliveredAccessories: asString(
+      deliveredAccessories: asSafeTicketText(
         body.deliveredAccessories,
-        existing?.deliveredAccessories ?? ''
+        existing ? (existing.deliveredAccessories ?? '') : DEFAULT_DELIVERED_ACCESSORIES,
+        { maxLength: 500 }
       ),
       checklist: body.checklist ?? existing?.checklist,
       aestheticNotes:
         typeof body.aestheticNotes === 'string'
-          ? body.aestheticNotes
+          ? asSafeTicketText(body.aestheticNotes, '', { multiline: true, maxLength: 2000 })
           : existing?.aestheticNotes,
       aestheticPhotos: Array.isArray(body.aestheticPhotos)
         ? body.aestheticPhotos
@@ -396,8 +1062,22 @@ async function startServer() {
                 SAFE_RASTER_PHOTO_REGEX.test(p.dataUrl)
             )
             .slice(0, 20)
+            .map((p) => ({
+              id: p.id,
+              name:
+                typeof p.name === 'string'
+                  ? sanitizeSafeFilename(p.name, 'foto-dispositivo.jpg').slice(0, 80)
+                  : 'foto-dispositivo.jpg',
+              dataUrl: p.dataUrl,
+              addedAt: typeof p.addedAt === 'string' ? p.addedAt : now,
+              ...(typeof p.capturedAt === 'string' ? { capturedAt: p.capturedAt } : {}),
+              ...(typeof p.timestamped === 'boolean' ? { timestamped: p.timestamped } : {}),
+            }))
         : existing?.aestheticPhotos ?? [],
-      reportedIssue: asString(body.reportedIssue, existing?.reportedIssue ?? ''),
+      reportedIssue: asSafeTicketText(body.reportedIssue, existing?.reportedIssue ?? '', {
+        multiline: true,
+        maxLength: 3000,
+      }),
       entryDate:
         body.entryDate !== undefined
           ? sanitizeIsoDateInput(body.entryDate)
@@ -406,6 +1086,18 @@ async function startServer() {
         body.estimatedDeliveryDate !== undefined
           ? sanitizeIsoDateInput(body.estimatedDeliveryDate)
           : existing?.estimatedDeliveryDate ?? '',
+      estimatedDeliveryTime:
+        body.estimatedDeliveryTime !== undefined
+          ? sanitizeDeliveryTimeInput(body.estimatedDeliveryTime)
+          : existing?.estimatedDeliveryTime ?? '',
+      quickRepair:
+        typeof body.quickRepair === 'boolean'
+          ? body.quickRepair
+          : existing?.quickRepair ?? false,
+      quoteDescription:
+        typeof body.quoteDescription === 'string'
+          ? asSafeTicketText(body.quoteDescription, '', { maxLength: 500 })
+          : existing?.quoteDescription ?? '',
       quoteAmount:
         body.quoteAmount !== undefined
           ? sanitizeEuroAmount(body.quoteAmount)
@@ -414,6 +1106,16 @@ async function startServer() {
         typeof body.quoteConfirmed === 'boolean'
           ? body.quoteConfirmed
           : existing?.quoteConfirmed ?? false,
+      quoteRejected: (() => {
+        const confirmed =
+          typeof body.quoteConfirmed === 'boolean'
+            ? body.quoteConfirmed
+            : existing?.quoteConfirmed ?? false;
+        if (confirmed) return false;
+        return typeof body.quoteRejected === 'boolean'
+          ? body.quoteRejected
+          : existing?.quoteRejected ?? false;
+      })(),
       depositAmount:
         body.depositAmount !== undefined
           ? sanitizeEuroAmount(body.depositAmount)
@@ -436,7 +1138,7 @@ async function startServer() {
           : existing?.courtesyDeviceDelivered ?? false,
       courtesyDeviceDetails:
         typeof body.courtesyDeviceDetails === 'string'
-          ? body.courtesyDeviceDetails.slice(0, 500)
+          ? asSafeTicketText(body.courtesyDeviceDetails, '', { multiline: true, maxLength: 500 })
           : existing?.courtesyDeviceDetails ?? '',
       courtesyAccessoriesDelivered:
         typeof body.courtesyAccessoriesDelivered === 'boolean'
@@ -444,16 +1146,22 @@ async function startServer() {
           : existing?.courtesyAccessoriesDelivered ?? false,
       courtesyAccessoriesDetails:
         typeof body.courtesyAccessoriesDetails === 'string'
-          ? body.courtesyAccessoriesDetails.slice(0, 500)
+          ? asSafeTicketText(body.courtesyAccessoriesDetails, '', {
+              multiline: true,
+              maxLength: 500,
+            })
           : existing?.courtesyAccessoriesDetails ?? '',
-      internalNotes: asString(body.internalNotes, existing?.internalNotes ?? ''),
+      internalNotes: asSafeTicketText(body.internalNotes, existing?.internalNotes ?? '', {
+        multiline: true,
+        maxLength: 3000,
+      }),
       repairSectionEnabled:
         typeof body.repairSectionEnabled === 'boolean'
           ? body.repairSectionEnabled
           : existing?.repairSectionEnabled ?? false,
       repairNotes:
         typeof body.repairNotes === 'string'
-          ? body.repairNotes
+          ? asSafeTicketText(body.repairNotes, '', { multiline: true, maxLength: 3000 })
           : existing?.repairNotes ?? '',
       deliveryNotesEnabled:
         typeof body.deliveryNotesEnabled === 'boolean'
@@ -461,7 +1169,7 @@ async function startServer() {
           : existing?.deliveryNotesEnabled ?? false,
       deliveryNotes:
         typeof body.deliveryNotes === 'string'
-          ? body.deliveryNotes.slice(0, 2000)
+          ? asSafeTicketText(body.deliveryNotes, '', { multiline: true, maxLength: 2000 })
           : existing?.deliveryNotes ?? '',
       repairDiscount:
         body.repairDiscount !== undefined
@@ -471,30 +1179,42 @@ async function startServer() {
         typeof body.urgent === 'boolean'
           ? body.urgent
           : existing?.urgent ?? false,
+      stagnationSollecitoKey:
+        previousStatusId && previousStatusId !== nextStatusId
+          ? undefined
+          : body.stagnationSollecitoKey === null || body.stagnationSollecitoKey === ''
+            ? undefined
+            : typeof body.stagnationSollecitoKey === 'string'
+              ? body.stagnationSollecitoKey.trim().slice(0, 120)
+              : existing?.stagnationSollecitoKey,
+      stagnationReminderAckKey:
+        previousStatusId && previousStatusId !== nextStatusId
+          ? undefined
+          : body.stagnationReminderAckKey === null || body.stagnationReminderAckKey === ''
+            ? undefined
+            : typeof body.stagnationReminderAckKey === 'string'
+              ? body.stagnationReminderAckKey.trim().slice(0, 120)
+              : existing?.stagnationReminderAckKey,
       customerSignature:
         body.customerSignature === '' || body.customerSignature === null
           ? undefined
-          : typeof body.customerSignature === 'string' &&
-              body.customerSignature.startsWith('data:image/png;base64,') &&
-              body.customerSignature.length <= 2_000_000
-            ? body.customerSignature
+          : isAllowedPngSignatureInput(body.customerSignature, 2_000_000)
+            ? body.customerSignature.trim()
             : existing?.customerSignature,
       customerSignatureSignedAt:
         body.customerSignature === '' || body.customerSignature === null
           ? undefined
-          : typeof body.customerSignature === 'string' &&
-              body.customerSignature.startsWith('data:image/png;base64,') &&
-              body.customerSignature.length <= 2_000_000
+          : isAllowedPngSignatureInput(body.customerSignature, 2_000_000)
             ? typeof body.customerSignatureSignedAt === 'string' && body.customerSignatureSignedAt
               ? body.customerSignatureSignedAt
-              : existing?.customerSignature === body.customerSignature &&
+              : existing?.customerSignature === body.customerSignature.trim() &&
                   existing?.customerSignatureSignedAt
                 ? existing.customerSignatureSignedAt
                 : now
             : existing?.customerSignatureSignedAt,
       attachmentNotes:
         typeof body.attachmentNotes === 'string'
-          ? body.attachmentNotes.slice(0, 10_000)
+          ? asSafeTicketText(body.attachmentNotes, '', { multiline: true, maxLength: 10_000 })
           : existing?.attachmentNotes ?? '',
       attachments: Array.isArray(body.attachments)
         ? body.attachments
@@ -510,18 +1230,19 @@ async function startServer() {
               ) {
                 return acc;
               }
-              const match = SAFE_ATTACHMENT_DATA_URL_REGEX.exec(item.dataUrl);
-              if (!match) return acc;
-              const derivedMime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+              const derivedMime = resolveAllowedAttachmentMime(item.dataUrl.trim());
+              if (!derivedMime) return acc;
+              const fallbackName =
+                derivedMime === 'application/pdf' ? 'documento.pdf' : 'allegato.jpg';
               const cleanName =
                 typeof item.name === 'string'
-                  ? item.name.trim().replace(/[\r\n\t]+/g, ' ').slice(0, 120)
-                  : '';
+                  ? sanitizeSafeFilename(item.name, fallbackName)
+                  : fallbackName;
               acc.push({
                 id: item.id.trim().slice(0, 80),
-                name: cleanName || (derivedMime === 'application/pdf' ? 'documento.pdf' : 'allegato.jpg'),
+                name: cleanName,
                 mimeType: derivedMime,
-                dataUrl: item.dataUrl,
+                dataUrl: item.dataUrl.trim(),
                 sizeBytes:
                   typeof item.sizeBytes === 'number' && Number.isFinite(item.sizeBytes) && item.sizeBytes >= 0
                     ? Math.round(item.sizeBytes)
@@ -539,7 +1260,10 @@ async function startServer() {
       costItems: Array.isArray(body.costItems)
         ? body.costItems.map((item, idx) => ({
             id: typeof item?.id === 'string' && item.id ? item.id : `ci_${Date.now()}_${idx}`,
-            description: typeof item?.description === 'string' ? item.description : '',
+            description:
+              typeof item?.description === 'string'
+                ? asSafeTicketText(item.description, '', { maxLength: 300 })
+                : '',
             type: item?.type === 'manodopera' ? 'manodopera' : 'ricambio',
             quantity:
               typeof item?.quantity === 'number' && Number.isFinite(item.quantity) && item.quantity >= 0
@@ -560,7 +1284,12 @@ async function startServer() {
         typeof body.pricesIncludeVat === 'boolean'
           ? body.pricesIncludeVat
           : existing?.pricesIncludeVat ?? true,
-      assignedOperator: body.assignedOperator ?? existing?.assignedOperator ?? operatorName,
+      assignedOperator:
+        asSafeTicketText(body.assignedOperator, existing?.assignedOperator ?? operatorName, {
+          maxLength: 100,
+        }) ||
+        existing?.assignedOperator ||
+        operatorName,
       createdAt,
       updatedAt: now,
     };
@@ -650,13 +1379,135 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.post('/api/repairs/delete-by-year', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const actorId = req.headers['x-client-id'] as string | undefined;
+    const rateKey = `${req.operator?.operatorId || 'anon'}:${req.ip || 'unknown'}`;
+    if (isAdminPasswordRateLimited(rateKey)) {
+      res.status(429).json({
+        error: 'Troppi tentativi falliti. Attendi qualche minuto prima di riprovare.',
+      });
+      return;
+    }
+    const { year, adminPassword, confirmStep1, confirmStep2 } = req.body ?? {};
+    const parsedYear = Number(year);
+    if (!Number.isInteger(parsedYear) || parsedYear < 1990 || parsedYear > 2100) {
+      res.status(400).json({ error: 'Anno selezionato non valido.' });
+      return;
+    }
+    if (confirmStep1 !== true || confirmStep2 !== true) {
+      res.status(400).json({
+        error: 'Sono richieste entrambe le conferme prima di eliminare definitivamente le schede.',
+      });
+      return;
+    }
+    if (typeof adminPassword !== 'string' || adminPassword.length === 0) {
+      res.status(400).json({ error: 'Password amministratore obbligatoria.' });
+      return;
+    }
+    if (!verifyAdminPassword(adminPassword)) {
+      recordAdminPasswordFailure(rateKey);
+      res.status(403).json({ error: 'Password amministratore non valida.' });
+      return;
+    }
+    clearAdminPasswordFailures(rateKey);
+    const result = await db.deleteRepairsByYear(parsedYear);
+    realtimeHub.broadcast({ type: 'database:restored', actorId });
+    res.json({
+      ok: true,
+      year: parsedYear,
+      deletedCount: result.deletedCount,
+      remainingCount: result.remainingCount,
+    });
+  });
+
+  app.post('/api/repairs/parse-import-file', requireAuth, (req: AuthenticatedRequest, res) => {
+    const filename = typeof req.body?.filename === 'string' ? req.body.filename.trim() : '';
+    const contentBase64 =
+      typeof req.body?.contentBase64 === 'string' ? req.body.contentBase64.trim() : '';
+
+    if (!filename || !isSupportedRepairImportFilename(filename)) {
+      res.status(400).json({
+        error:
+          'Formato file non supportato. Sono consentiti solo file XLS/XLSX (Excel), PDF, RTF, HTML o CSV/TSV (Google Fogli).',
+      });
+      return;
+    }
+    if (!contentBase64) {
+      res.status(400).json({ error: 'Il file selezionato è vuoto.' });
+      return;
+    }
+    const MAX_IMPORT_BYTES = 12 * 1024 * 1024;
+    const rawBuffer = Buffer.from(contentBase64, 'base64');
+    if (rawBuffer.length === 0 || rawBuffer.length > MAX_IMPORT_BYTES) {
+      res.status(400).json({
+        error: 'Dimensione file non valida (massimo 12 MB).',
+      });
+      return;
+    }
+
+    const MAX_INFLATED_STREAM_BYTES = 25 * 1024 * 1024;
+    try {
+      const parsed = parseRepairImportFileBytes(filename, new Uint8Array(rawBuffer), {
+        inflateRawSync: (chunk) =>
+          zlib.inflateRawSync(chunk, { maxOutputLength: MAX_INFLATED_STREAM_BYTES }),
+        inflateSync: (chunk) =>
+          zlib.inflateSync(chunk, { maxOutputLength: MAX_INFLATED_STREAM_BYTES }),
+      });
+      if (parsed.headers.length === 0 || parsed.rows.length === 0) {
+        res.status(400).json({
+          error: 'Nessuna tabella o riga di schede trovata nel file selezionato.',
+        });
+        return;
+      }
+      const analysis = analyzeImportedColumns(parsed.headers);
+      res.json({
+        ok: true,
+        format: parsed.format,
+        headers: parsed.headers,
+        rows: parsed.rows.slice(0, 2000),
+        analysis,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Impossibile leggere o interpretare il file selezionato.',
+      });
+    }
+  });
+
+  app.post('/api/repairs/import', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const actorId = req.headers['x-client-id'] as string | undefined;
+    const rows = req.body?.repairs;
+    if (!Array.isArray(rows) || rows.length === 0) {
+      res.status(400).json({ error: 'Nessuna scheda valida da importare.' });
+      return;
+    }
+    if (rows.length > 2000) {
+      res.status(400).json({ error: 'È possibile importare al massimo 2000 schede per volta.' });
+      return;
+    }
+    const operatorName = req.operator?.displayName || 'Operatore';
+    const created = await db.importRepairsBulk(rows as Partial<RepairTicket>[], operatorName);
+    realtimeHub.broadcast({ type: 'database:restored', actorId });
+    res.json({
+      ok: true,
+      importedCount: created.length,
+      repairs: created,
+    });
+  });
+
   // Mobile QR signature capture sessions (short-lived, single-use, scoped tokens)
   interface SignatureSessionRecord {
     token: string;
-    kind: 'repair' | 'operator';
+    kind: 'repair' | 'operator' | 'used_purchase';
     repairId?: string;
     operatorId?: string;
     operatorName?: string;
+    usedPurchaseId?: string;
+    sellerName?: string;
+    deviceLabel?: string;
     createdAt: number;
     expiresAt: number;
     completed: boolean;
@@ -762,6 +1613,7 @@ async function startServer() {
     expiresAt: number;
   }
   const PRINT_SESSION_TTL_MS = 10 * 60 * 1000;
+  const MAX_ACTIVE_PRINT_SESSIONS = 500;
   const printSessions = new Map<string, PrintSessionRecord>();
   const prunePrintSessions = () => {
     const nowMs = Date.now();
@@ -770,6 +1622,32 @@ async function startServer() {
         printSessions.delete(tok);
       }
     }
+    if (printSessions.size > MAX_ACTIVE_PRINT_SESSIONS) {
+      const sorted = Array.from(printSessions.values()).sort((a, b) => a.createdAt - b.createdAt);
+      const excess = printSessions.size - MAX_ACTIVE_PRINT_SESSIONS;
+      for (let i = 0; i < excess; i++) {
+        printSessions.delete(sorted[i].token);
+      }
+    }
+  };
+
+  const sanitizeRepairForPrintSession = (
+    repair: RepairTicket,
+    mode: 'accettazione' | 'consegna'
+  ): RepairTicket => {
+    const hideUnlockData = mode === 'consegna' || Boolean(repair.unlockCodePrivacy);
+    return {
+      ...repair,
+      customerNotes: '',
+      internalNotes: '',
+      attachmentNotes: '',
+      attachments: [],
+      aestheticPhotos: [],
+      operationLog: [],
+      statusHistory: [],
+      unlockCode: hideUnlockData ? '' : repair.unlockCode,
+      ...(hideUnlockData ? { unlockPattern: undefined } : {}),
+    };
   };
 
   app.post('/api/repairs/:id/print-session', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -846,7 +1724,7 @@ async function startServer() {
     };
     res.json({
       mode: session.mode,
-      repair,
+      repair: sanitizeRepairForPrintSession(repair, session.mode),
       settings: safeSettings,
       statuses: data.settings.statuses,
       technicianSignature,
@@ -961,6 +1839,99 @@ async function startServer() {
     res.json({ status: 'pending', expiresAt: session.expiresAt });
   });
 
+  // Used device seller QR signature session routes (authenticated operator)
+  app.post('/api/used-purchases/signature-session', requireAuth, (req, res) => {
+    pruneSignatureSessions();
+    const rawUsedPurchaseId =
+      typeof req.body?.usedPurchaseId === 'string' ? req.body.usedPurchaseId.trim().slice(0, 80) : '';
+    const rawSellerName = sanitizeSafeDatabaseText(asString(req.body?.sellerName, ''))
+      .trim()
+      .slice(0, 120);
+    const rawDeviceLabel = sanitizeSafeDatabaseText(asString(req.body?.deviceLabel, ''))
+      .trim()
+      .slice(0, 120);
+
+    let resolvedSellerName = rawSellerName || 'Venditore';
+    let resolvedDeviceLabel = rawDeviceLabel || 'Dispositivo usato';
+    let resolvedUsedPurchaseId: string | undefined;
+
+    if (rawUsedPurchaseId) {
+      const existingPurchase = db
+        .getData()
+        .usedPurchases.find((u) => u.id === rawUsedPurchaseId);
+      if (existingPurchase) {
+        resolvedUsedPurchaseId = existingPurchase.id;
+        resolvedSellerName =
+          rawSellerName ||
+          `${existingPurchase.sellerLastName} ${existingPurchase.sellerFirstName}`.trim() ||
+          'Venditore';
+        resolvedDeviceLabel =
+          rawDeviceLabel ||
+          `${existingPurchase.brand} ${existingPurchase.model}`.trim() ||
+          'Dispositivo usato';
+      }
+      for (const [tok, rec] of signatureSessions.entries()) {
+        if (
+          rec.kind === 'used_purchase' &&
+          rec.usedPurchaseId &&
+          rec.usedPurchaseId === rawUsedPurchaseId &&
+          !rec.completed
+        ) {
+          signatureSessions.delete(tok);
+        }
+      }
+    }
+
+    const nowMs = Date.now();
+    const token = crypto.randomBytes(24).toString('base64url');
+    const record: SignatureSessionRecord = {
+      token,
+      kind: 'used_purchase',
+      usedPurchaseId: resolvedUsedPurchaseId,
+      sellerName: resolvedSellerName,
+      deviceLabel: resolvedDeviceLabel,
+      createdAt: nowMs,
+      expiresAt: nowMs + SIGNATURE_SESSION_TTL_MS,
+      completed: false,
+    };
+    signatureSessions.set(token, record);
+    res.status(201).json({
+      token: record.token,
+      usedPurchaseId: record.usedPurchaseId,
+      sellerName: resolvedSellerName,
+      deviceLabel: resolvedDeviceLabel,
+      expiresAt: record.expiresAt,
+    });
+  });
+
+  app.get('/api/used-purchases/signature-session/:token', requireAuth, (req, res) => {
+    pruneSignatureSessions();
+    const token = req.params.token;
+    if (!SIGNATURE_TOKEN_REGEX.test(token)) {
+      res.status(404).json({ status: 'expired' });
+      return;
+    }
+    const session = signatureSessions.get(token);
+    if (!session || session.kind !== 'used_purchase') {
+      res.json({ status: 'expired' });
+      return;
+    }
+    if (session.completed) {
+      res.json({
+        status: 'completed',
+        signedAt: session.signedAt,
+        signatureDataUrl: session.signatureDataUrl,
+      });
+      return;
+    }
+    if (Date.now() > session.expiresAt) {
+      signatureSessions.delete(token);
+      res.json({ status: 'expired', expiresAt: session.expiresAt });
+      return;
+    }
+    res.json({ status: 'pending', expiresAt: session.expiresAt });
+  });
+
   app.get('/api/public/signature-session/:token', (req, res) => {
     if (!checkPublicSignatureRateLimit(req, res)) return;
     pruneSignatureSessions();
@@ -987,6 +1958,19 @@ async function startServer() {
         shopName: data.settings.shopName,
         deviceLabel: 'Ricevuta accettazione e consegna',
         customerDisplay: session.operatorName || 'Tecnico',
+        expiresAt: session.expiresAt,
+        completed: session.completed,
+        signedAt: session.signedAt,
+      });
+      return;
+    }
+    if (session.kind === 'used_purchase') {
+      res.json({
+        kind: 'used_purchase',
+        ticketNumber: '',
+        shopName: data.settings.shopName,
+        deviceLabel: session.deviceLabel || 'Dispositivo usato',
+        customerDisplay: session.sellerName || 'Venditore',
         expiresAt: session.expiresAt,
         completed: session.completed,
         signedAt: session.signedAt,
@@ -1049,6 +2033,7 @@ async function startServer() {
     const nowIso = new Date().toISOString();
 
     if (session.kind === 'operator') {
+      let persistedSignatureUrl = rawSignature;
       if (session.operatorId) {
         const updated = await db.updateOperator(session.operatorId, {
           signatureDataUrl: rawSignature,
@@ -1059,6 +2044,7 @@ async function startServer() {
           res.status(404).json({ error: 'Operatore tecnico non più disponibile.' });
           return;
         }
+        persistedSignatureUrl = updated.signatureDataUrl || rawSignature;
         realtimeHub.broadcast({ type: 'operators:updated', operators: db.getOperatorsSafe() });
       } else {
         const currentSettings = db.getData().settings;
@@ -1068,14 +2054,43 @@ async function startServer() {
           technicianSignatureSignedAt: nowIso,
           technicianSignatureName: session.operatorName || 'Tecnico',
         });
+        persistedSignatureUrl = savedSettings.technicianSignature || rawSignature;
         realtimeHub.broadcast({ type: 'settings:updated', settings: savedSettings });
       }
       session.completed = true;
       session.signedAt = nowIso;
-      session.signatureDataUrl = rawSignature;
+      session.signatureDataUrl = persistedSignatureUrl;
       res.json({
         ok: true,
         kind: 'operator',
+        signedAt: nowIso,
+        ticketNumber: '',
+      });
+      return;
+    }
+
+    if (session.kind === 'used_purchase') {
+      const persistedSignatureUrl = db.externalizeMediaDataUrl(rawSignature) || rawSignature;
+      if (session.usedPurchaseId) {
+        const existingPurchase = db
+          .getData()
+          .usedPurchases.find((u) => u.id === session.usedPurchaseId);
+        if (existingPurchase) {
+          const savedPurchase = await db.upsertUsedPurchase({
+            ...existingPurchase,
+            sellerSignature: persistedSignatureUrl,
+            sellerSignedAt: nowIso,
+            updatedAt: nowIso,
+          });
+          realtimeHub.broadcast({ type: 'usedPurchase:upserted', usedPurchase: savedPurchase });
+        }
+      }
+      session.completed = true;
+      session.signedAt = nowIso;
+      session.signatureDataUrl = persistedSignatureUrl;
+      res.json({
+        ok: true,
+        kind: 'used_purchase',
         signedAt: nowIso,
         ticketNumber: '',
       });
@@ -1098,7 +2113,7 @@ async function startServer() {
     const saved = await db.upsertRepair(updatedRepair);
     session.completed = true;
     session.signedAt = nowIso;
-    session.signatureDataUrl = rawSignature;
+    session.signatureDataUrl = saved.customerSignature || rawSignature;
     realtimeHub.broadcast({ type: 'repair:upserted', repair: saved });
     res.json({
       ok: true,
@@ -1108,13 +2123,18 @@ async function startServer() {
     });
   });
 
-  // Mobile QR multi-photo capture sessions (short-lived, repair-scoped tokens)
-  type PhotoSessionTarget = 'aestheticPhotos' | 'attachments';
+  // Mobile QR multi-photo & document capture sessions (short-lived, scoped tokens)
+  type PhotoSessionTarget = 'aestheticPhotos' | 'attachments' | 'used_purchase_document';
 
   interface PhotoSessionRecord {
     token: string;
     repairId: string;
     target: PhotoSessionTarget;
+    usedPurchaseId?: string;
+    sellerName?: string;
+    deviceLabel?: string;
+    initialExistingCount?: number;
+    uploadedDocuments?: UsedPurchaseDocumentAttachment[];
     createdAt: number;
     expiresAt: number;
     uploadedIds: string[];
@@ -1251,6 +2271,92 @@ async function startServer() {
     });
   });
 
+  // Used-purchase identity document upload via smartphone QR code (works for drafts & saved records)
+  app.post('/api/used-purchases/document-session', requireAuth, (req, res) => {
+    prunePhotoSessions();
+    const rawUsedPurchaseId =
+      typeof req.body?.usedPurchaseId === 'string' ? req.body.usedPurchaseId.trim() : '';
+    const existingPurchase = rawUsedPurchaseId
+      ? db.getData().usedPurchases.find((u) => u.id === rawUsedPurchaseId)
+      : undefined;
+    const rawExistingCount = Number(req.body?.existingCount);
+    const clientCount =
+      Number.isFinite(rawExistingCount) && rawExistingCount > 0
+        ? Math.min(MAX_USED_PURCHASE_DOCUMENTS, Math.floor(rawExistingCount))
+        : 0;
+    const existingCount = existingPurchase
+      ? Math.min(
+          MAX_USED_PURCHASE_DOCUMENTS,
+          Math.max(existingPurchase.documentAttachments?.length ?? 0, clientCount)
+        )
+      : clientCount;
+
+    const sellerName =
+      typeof req.body?.sellerName === 'string' && req.body.sellerName.trim()
+        ? sanitizeSafeDatabaseText(req.body.sellerName).trim().slice(0, 120)
+        : existingPurchase
+          ? `${existingPurchase.sellerLastName} ${existingPurchase.sellerFirstName}`.trim()
+          : '';
+    const deviceLabel =
+      typeof req.body?.deviceLabel === 'string' && req.body.deviceLabel.trim()
+        ? sanitizeSafeDatabaseText(req.body.deviceLabel).trim().slice(0, 120)
+        : existingPurchase
+          ? `${existingPurchase.brand} ${existingPurchase.model}`.trim()
+          : '';
+
+    const nowMs = Date.now();
+    const token = crypto.randomBytes(24).toString('base64url');
+    const record: PhotoSessionRecord = {
+      token,
+      repairId: '',
+      target: 'used_purchase_document',
+      usedPurchaseId: existingPurchase?.id || undefined,
+      sellerName,
+      deviceLabel,
+      initialExistingCount: existingCount,
+      uploadedDocuments: [],
+      createdAt: nowMs,
+      expiresAt: nowMs + PHOTO_SESSION_TTL_MS,
+      uploadedIds: [],
+    };
+    photoSessions.set(token, record);
+    res.status(201).json({
+      token: record.token,
+      target: record.target,
+      expiresAt: record.expiresAt,
+      existingCount,
+      maxPhotos: MAX_USED_PURCHASE_DOCUMENTS,
+    });
+  });
+
+  app.get('/api/used-purchases/document-session/:token', requireAuth, (req, res) => {
+    prunePhotoSessions();
+    const token = req.params.token;
+    if (!SIGNATURE_TOKEN_REGEX.test(token)) {
+      res.json({ status: 'expired' });
+      return;
+    }
+    const session = photoSessions.get(token);
+    if (!session || session.target !== 'used_purchase_document') {
+      res.json({ status: 'expired' });
+      return;
+    }
+    if (Date.now() > session.expiresAt) {
+      photoSessions.delete(token);
+      res.json({ status: 'expired', expiresAt: session.expiresAt });
+      return;
+    }
+    res.json({
+      status: 'active',
+      target: session.target,
+      expiresAt: session.expiresAt,
+      documents: session.uploadedDocuments ?? [],
+      uploadedIds: session.uploadedIds,
+      addedCount: session.uploadedIds.length,
+      maxPhotos: MAX_USED_PURCHASE_DOCUMENTS,
+    });
+  });
+
   app.get('/api/public/photo-session/:token', (req, res) => {
     if (!checkPublicPhotoRateLimit(req, res)) return;
     prunePhotoSessions();
@@ -1270,6 +2376,43 @@ async function startServer() {
       return;
     }
     const data = db.getData();
+    if (session.target === 'used_purchase_document') {
+      const linkedPurchase = session.usedPurchaseId
+        ? data.usedPurchases.find((u) => u.id === session.usedPurchaseId)
+        : undefined;
+      const uploadedDocs = session.uploadedDocuments ?? [];
+      const existingCount = Math.min(
+        MAX_USED_PURCHASE_DOCUMENTS,
+        Math.max(
+          (session.initialExistingCount ?? 0) + uploadedDocs.length,
+          linkedPurchase?.documentAttachments?.length ?? 0
+        )
+      );
+      const sellerParts = (session.sellerName || '').trim().split(/\s+/);
+      const sellerDisplay =
+        sellerParts.length >= 2
+          ? formatMinimalCustomerDisplay(sellerParts.slice(1).join(' '), sellerParts[0])
+          : session.sellerName || 'Venditore';
+      res.json({
+        ticketNumber: 'ACQUISTO USATO',
+        shopName: data.settings.shopName,
+        target: 'used_purchase_document',
+        deviceLabel: session.deviceLabel || 'Dispositivo usato',
+        customerDisplay: sellerDisplay,
+        expiresAt: session.expiresAt,
+        existingCount,
+        maxPhotos: MAX_USED_PURCHASE_DOCUMENTS,
+        remainingSlots: Math.max(0, MAX_USED_PURCHASE_DOCUMENTS - existingCount),
+        uploadedPhotos: uploadedDocs.map((d) => ({
+          id: d.id,
+          name: d.name,
+          dataUrl: d.dataUrl,
+          addedAt: d.addedAt,
+        })),
+      });
+      return;
+    }
+
     const repair = data.repairs.find((r) => r.id === session.repairId);
     if (!repair) {
       photoSessions.delete(token);
@@ -1319,6 +2462,117 @@ async function startServer() {
     if (Date.now() > session.expiresAt) {
       photoSessions.delete(token);
       res.status(410).json({ error: 'Il QR code è scaduto. Genera un nuovo QR code dal gestionale.' });
+      return;
+    }
+
+    if (session.target === 'used_purchase_document') {
+      const linkedPurchase = session.usedPurchaseId
+        ? db.getData().usedPurchases.find((u) => u.id === session.usedPurchaseId)
+        : undefined;
+      const uploadedDocs = session.uploadedDocuments ?? [];
+      const currentCount = Math.min(
+        MAX_USED_PURCHASE_DOCUMENTS,
+        Math.max(
+          (session.initialExistingCount ?? 0) + uploadedDocs.length,
+          linkedPurchase?.documentAttachments?.length ?? 0
+        )
+      );
+      const remainingSlots = Math.max(0, MAX_USED_PURCHASE_DOCUMENTS - currentCount);
+      if (remainingSlots === 0) {
+        res.status(409).json({
+          error: `Limite massimo raggiunto (${MAX_USED_PURCHASE_DOCUMENTS} documenti per acquisto).`,
+        });
+        return;
+      }
+
+      const rawItems = Array.isArray(req.body?.photos)
+        ? req.body.photos
+        : req.body?.dataUrl
+          ? [{ name: req.body?.name, dataUrl: req.body.dataUrl }]
+          : null;
+      if (!rawItems || rawItems.length === 0) {
+        res.status(400).json({ error: 'Nessun documento valido ricevuto.' });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const cappedItems = rawItems.slice(0, remainingSlots);
+      const acceptedDocs: UsedPurchaseDocumentAttachment[] = [];
+
+      for (let i = 0; i < cappedItems.length; i++) {
+        const item = cappedItems[i] as { name?: unknown; dataUrl?: unknown; mimeType?: unknown };
+        const rawDataUrl = typeof item?.dataUrl === 'string' ? item.dataUrl.trim() : '';
+        if (
+          rawDataUrl.length < 40 ||
+          !isValidUsedPurchaseDocumentDataUrl(rawDataUrl) ||
+          !rawDataUrl.startsWith('data:')
+        ) {
+          res.status(400).json({
+            error: 'Formato documento non valido. Sono supportati solo file JPEG, PNG, WEBP o PDF.',
+          });
+          return;
+        }
+        const mimeMatch = /^data:(image\/(?:jpeg|jpg|png|webp)|application\/pdf);base64,/i.exec(
+          rawDataUrl
+        );
+        const derivedMime =
+          mimeMatch && mimeMatch[1].toLowerCase() !== 'image/jpg'
+            ? mimeMatch[1].toLowerCase()
+            : 'image/jpeg';
+        const ext = derivedMime === 'application/pdf' ? 'pdf' : derivedMime === 'image/png' ? 'png' : 'jpg';
+        const num = currentCount + acceptedDocs.length + 1;
+        const cleanName = sanitizeSafeFilename(
+          typeof item?.name === 'string' && item.name.trim()
+            ? item.name.trim()
+            : `documento-${num}.${ext}`,
+          `documento-${num}.${ext}`
+        ).slice(0, 140);
+        const externalizedUrl = db.externalizeMediaDataUrl(rawDataUrl);
+        acceptedDocs.push({
+          id: `udoc_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+          name: cleanName,
+          mimeType: derivedMime,
+          dataUrl: externalizedUrl,
+          addedAt: nowIso,
+        });
+      }
+
+      session.uploadedDocuments = [...uploadedDocs, ...acceptedDocs];
+      for (const doc of acceptedDocs) {
+        session.uploadedIds.push(doc.id);
+      }
+
+      let finalTotal = Math.min(
+        MAX_USED_PURCHASE_DOCUMENTS,
+        (session.initialExistingCount ?? 0) + session.uploadedDocuments.length
+      );
+
+      if (linkedPurchase) {
+        const mergedDocs = [...(linkedPurchase.documentAttachments ?? []), ...acceptedDocs].slice(
+          0,
+          MAX_USED_PURCHASE_DOCUMENTS
+        );
+        const saved = await db.upsertUsedPurchase({
+          ...linkedPurchase,
+          documentAttachments: mergedDocs,
+          updatedAt: nowIso,
+        });
+        finalTotal = saved.documentAttachments?.length ?? mergedDocs.length;
+        realtimeHub.broadcast({ type: 'usedPurchase:upserted', usedPurchase: saved });
+      }
+
+      res.json({
+        ok: true,
+        addedPhotos: acceptedDocs.map((d) => ({
+          id: d.id,
+          name: d.name,
+          dataUrl: d.dataUrl,
+          addedAt: d.addedAt,
+        })),
+        totalPhotos: finalTotal,
+        remainingSlots: Math.max(0, MAX_USED_PURCHASE_DOCUMENTS - finalTotal),
+        maxPhotos: MAX_USED_PURCHASE_DOCUMENTS,
+      });
       return;
     }
 
@@ -1406,13 +2660,17 @@ async function startServer() {
         updatedAt: nowIso,
       };
       const saved = await db.upsertRepair(updatedRepair);
+      const acceptedIds = new Set(acceptedAttachments.map((a) => a.id));
+      const savedAddedAttachments = (saved.attachments ?? acceptedAttachments).filter((a) =>
+        acceptedIds.has(a.id)
+      );
       for (const a of acceptedAttachments) {
         session.uploadedIds.push(a.id);
       }
       realtimeHub.broadcast({ type: 'repair:upserted', repair: saved });
       res.json({
         ok: true,
-        addedPhotos: acceptedAttachments.map((a) => ({
+        addedPhotos: savedAddedAttachments.map((a) => ({
           id: a.id,
           name: a.name,
           dataUrl: a.dataUrl,
@@ -1432,7 +2690,12 @@ async function startServer() {
     const acceptedPhotos: DevicePhoto[] = [];
 
     for (let i = 0; i < cappedItems.length; i++) {
-      const item = cappedItems[i] as { name?: unknown; dataUrl?: unknown };
+      const item = cappedItems[i] as {
+        name?: unknown;
+        dataUrl?: unknown;
+        capturedAt?: unknown;
+        timestamped?: unknown;
+      };
       const rawDataUrl = item?.dataUrl;
       if (
         typeof rawDataUrl !== 'string' ||
@@ -1446,12 +2709,19 @@ async function startServer() {
         return;
       }
       const rawName = typeof item?.name === 'string' ? item.name.trim().replace(/[\r\n\t]+/g, ' ').slice(0, 80) : '';
+      const rawCapturedAt =
+        typeof item?.capturedAt === 'string' && !Number.isNaN(Date.parse(item.capturedAt))
+          ? item.capturedAt
+          : nowIso;
+      const isTimestamped = item?.timestamped === true;
       const photoNumber = existingPhotos.length + acceptedPhotos.length + 1;
       acceptedPhotos.push({
         id: `photo_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
         name: rawName || `foto-${photoNumber}.jpg`,
         dataUrl: rawDataUrl,
         addedAt: nowIso,
+        capturedAt: rawCapturedAt,
+        timestamped: isTimestamped,
       });
     }
 
@@ -1462,16 +2732,139 @@ async function startServer() {
       updatedAt: nowIso,
     };
     const saved = await db.upsertRepair(updatedRepair);
+    const acceptedPhotoIds = new Set(acceptedPhotos.map((p) => p.id));
+    const savedAddedPhotos = (saved.aestheticPhotos ?? acceptedPhotos).filter((p) =>
+      acceptedPhotoIds.has(p.id)
+    );
     for (const p of acceptedPhotos) {
       session.uploadedIds.push(p.id);
     }
     realtimeHub.broadcast({ type: 'repair:upserted', repair: saved });
     res.json({
       ok: true,
-      addedPhotos: acceptedPhotos,
+      addedPhotos: savedAddedPhotos,
       totalPhotos: saved.aestheticPhotos?.length ?? mergedPhotos.length,
       remainingSlots: Math.max(0, MAX_DEVICE_PHOTOS - (saved.aestheticPhotos?.length ?? mergedPhotos.length)),
       maxPhotos: MAX_DEVICE_PHOTOS,
+    });
+  });
+
+  // Real-time public aesthetic condition proof sessions (for instant WhatsApp sharing with customer)
+  interface AestheticProofSessionRecord {
+    token: string;
+    repairId: string;
+    createdAt: number;
+    expiresAt: number;
+  }
+  const AESTHETIC_PROOF_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+  const MAX_ACTIVE_PROOF_SESSIONS = 1000;
+  const aestheticProofSessions = new Map<string, AestheticProofSessionRecord>();
+
+  const pruneAestheticProofSessions = () => {
+    const nowMs = Date.now();
+    for (const [tok, rec] of aestheticProofSessions.entries()) {
+      if (nowMs > rec.expiresAt) {
+        aestheticProofSessions.delete(tok);
+      }
+    }
+    if (aestheticProofSessions.size > MAX_ACTIVE_PROOF_SESSIONS) {
+      const sorted = Array.from(aestheticProofSessions.values()).sort(
+        (a, b) => a.createdAt - b.createdAt
+      );
+      const excess = aestheticProofSessions.size - MAX_ACTIVE_PROOF_SESSIONS;
+      for (let i = 0; i < excess; i++) {
+        aestheticProofSessions.delete(sorted[i].token);
+      }
+    }
+  };
+
+  app.post('/api/repairs/:id/aesthetic-proof-session', requireAuth, (req, res) => {
+    pruneAestheticProofSessions();
+    const repair = db.getData().repairs.find((r) => r.id === req.params.id);
+    if (!repair) {
+      res.status(404).json({ error: 'Scheda riparazione non trovata' });
+      return;
+    }
+    const nowMs = Date.now();
+    // Reuse an existing active token for the same repair if it still has >24h validity
+    for (const rec of aestheticProofSessions.values()) {
+      if (rec.repairId === repair.id && rec.expiresAt - nowMs > 24 * 60 * 60 * 1000) {
+        res.status(200).json({
+          token: rec.token,
+          repairId: rec.repairId,
+          ticketNumber: repair.ticketNumber,
+          expiresAt: rec.expiresAt,
+        });
+        return;
+      }
+    }
+    const token = crypto.randomBytes(24).toString('base64url');
+    const record: AestheticProofSessionRecord = {
+      token,
+      repairId: repair.id,
+      createdAt: nowMs,
+      expiresAt: nowMs + AESTHETIC_PROOF_TTL_MS,
+    };
+    aestheticProofSessions.set(token, record);
+    res.status(201).json({
+      token: record.token,
+      repairId: record.repairId,
+      ticketNumber: repair.ticketNumber,
+      expiresAt: record.expiresAt,
+    });
+  });
+
+  app.get('/api/public/aesthetic-proof/:token', (req, res) => {
+    if (!checkPublicPhotoRateLimit(req, res)) return;
+    pruneAestheticProofSessions();
+    const token = req.params.token;
+    if (!SIGNATURE_TOKEN_REGEX.test(token)) {
+      res.status(404).json({ error: 'Link prova stato dispositivo non valido o scaduto.' });
+      return;
+    }
+    const session = aestheticProofSessions.get(token);
+    if (!session) {
+      res.status(404).json({ error: 'Link prova stato dispositivo non valido o scaduto.' });
+      return;
+    }
+    if (Date.now() > session.expiresAt) {
+      aestheticProofSessions.delete(token);
+      res.status(410).json({ error: 'Questo link di verifica fotografica è scaduto.' });
+      return;
+    }
+    const data = db.getData();
+    const repair = data.repairs.find((r) => r.id === session.repairId);
+    if (!repair) {
+      aestheticProofSessions.delete(token);
+      res.status(404).json({ error: 'Scheda riparazione non più disponibile.' });
+      return;
+    }
+    const deviceLabel =
+      [repair.brand, repair.model].filter(Boolean).join(' ').trim() ||
+      repair.deviceType ||
+      'Dispositivo';
+    res.json({
+      shopName: data.settings.shopName,
+      shopLogo: data.settings.shopLogo || '',
+      shopPhone: data.settings.shopPhone || '',
+      ticketNumber: repair.ticketNumber,
+      createdAt: repair.createdAt,
+      customerDisplay: formatMinimalCustomerDisplay(
+        repair.customerFirstName,
+        repair.customerLastName
+      ),
+      deviceLabel,
+      imeiOrSerial: repair.imeiOrSerial || '',
+      aestheticNotes: repair.aestheticNotes || '',
+      photos: (repair.aestheticPhotos ?? []).map((p) => ({
+        id: p.id,
+        name: p.name,
+        dataUrl: p.dataUrl,
+        addedAt: p.addedAt,
+        capturedAt: p.capturedAt,
+        timestamped: p.timestamped,
+      })),
+      expiresAt: session.expiresAt,
     });
   });
 
@@ -1486,7 +2879,7 @@ async function startServer() {
     pattern?: number[];
   }
 
-  const PATTERN_SESSION_TTL_MS = 15 * 60 * 1000;
+  const PATTERN_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
   const PATTERN_SESSION_COMPLETED_KEEP_MS = 5 * 60 * 1000;
   const MAX_ACTIVE_PATTERN_SESSIONS = 500;
   const patternSessions = new Map<string, PatternSessionRecord>();
@@ -1516,7 +2909,19 @@ async function startServer() {
   };
 
   const checkPublicPatternRateLimit = (req: express.Request, res: express.Response): boolean => {
-    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const rawRemoteAddr = req.socket.remoteAddress || '';
+    const isLoopbackPeer =
+      rawRemoteAddr === '127.0.0.1' ||
+      rawRemoteAddr === '::1' ||
+      rawRemoteAddr === '::ffff:127.0.0.1';
+    const trustedRemoteIp =
+      isLoopbackPeer &&
+      req.headers[REMOTE_GATEWAY_SECRET_HEADER] === remoteTunnelManager.gatewaySecret &&
+      typeof req.headers[REMOTE_CLIENT_IP_HEADER] === 'string' &&
+      req.headers[REMOTE_CLIENT_IP_HEADER].trim().length > 0
+        ? req.headers[REMOTE_CLIENT_IP_HEADER].trim()
+        : null;
+    const ip = trustedRemoteIp || req.ip || rawRemoteAddr || 'unknown';
     const nowMs = Date.now();
     const bucket = publicPatternRateMap.get(ip);
     if (!bucket || nowMs > bucket.resetAt) {
@@ -1536,7 +2941,7 @@ async function startServer() {
     return true;
   };
 
-  app.post('/api/repairs/:id/pattern-session', requireAuth, (req, res) => {
+  app.post('/api/repairs/:id/pattern-session', requireAuth, async (req, res) => {
     prunePatternSessions();
     const repair = db.getData().repairs.find((r) => r.id === req.params.id);
     if (!repair) {
@@ -1558,11 +2963,57 @@ async function startServer() {
       completed: false,
     };
     patternSessions.set(token, record);
+
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+      .split(',')[0]
+      ?.trim()
+      .toLowerCase();
+    const proto =
+      forwardedProto === 'https' || forwardedProto === 'http'
+        ? forwardedProto
+        : req.protocol || 'http';
+    const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+      .split(',')[0]
+      ?.trim();
+    const requestOrigin = hostHeader ? `${proto}://${hostHeader}` : `http://localhost:${PORT}`;
+    const lanIps = extractLanIpv4Addresses(os.networkInterfaces());
+    const configuredPublicOrigin = normalizePublicBaseUrl(process.env.PUBLIC_APP_URL);
+
+    let requestHostname = 'localhost';
+    let requestIsHttps = false;
+    try {
+      const parsedOrigin = new URL(requestOrigin);
+      requestHostname = parsedOrigin.hostname;
+      requestIsHttps = parsedOrigin.protocol === 'https:';
+    } catch {
+      // Keep default loopback fallback
+    }
+
+    const needsTunnel =
+      !configuredPublicOrigin && (!requestIsHttps || isPrivateOrLocalHostname(requestHostname));
+    const tunnelResult = needsTunnel
+      ? await remoteTunnelManager.ensurePublicUrl()
+      : { url: null as string | null, error: undefined as string | undefined };
+
+    const urlInfo = buildPatternSessionUrls({
+      token: record.token,
+      requestOrigin,
+      lanIp: lanIps[0],
+      port: PORT,
+      configuredPublicOrigin,
+      tunnelBaseUrl: tunnelResult.url,
+      remoteError: tunnelResult.error,
+    });
+
     res.status(201).json({
       token: record.token,
       repairId: record.repairId,
       ticketNumber: repair.ticketNumber,
       expiresAt: record.expiresAt,
+      remoteUrl: urlInfo.remoteUrl,
+      lanUrl: urlInfo.lanUrl,
+      remoteMode: urlInfo.remoteMode,
+      ...(urlInfo.remoteError ? { remoteError: urlInfo.remoteError } : {}),
     });
   });
 
@@ -1693,7 +3144,12 @@ async function startServer() {
   app.post('/api/customers', requireAuth, async (req: AuthenticatedRequest, res) => {
     const actorId = req.headers['x-client-id'] as string | undefined;
     const body = req.body as Partial<Customer>;
-    if (!body || typeof body.firstName !== 'string' || body.firstName.trim() === '') {
+    if (!body || typeof body !== 'object') {
+      res.status(400).json({ error: 'Nome cliente obbligatorio' });
+      return;
+    }
+    const cleanFirstName = asString(body.firstName, '').trim();
+    if (!cleanFirstName) {
       res.status(400).json({ error: 'Nome cliente obbligatorio' });
       return;
     }
@@ -1717,7 +3173,7 @@ async function startServer() {
         (typeof body.id === 'string' && body.id.trim()
           ? body.id.trim()
           : `cust_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`),
-      firstName: body.firstName.trim(),
+      firstName: cleanFirstName,
       lastName: asString(body.lastName, '').trim(),
       phone: asString(body.phone, '').trim(),
       phone2: asString(body.phone2, existing?.phone2 ?? '').trim(),
@@ -1836,10 +3292,15 @@ async function startServer() {
       existing?.status && VALID_SPARE_STATUSES.has(existing.status)
         ? existing.status
         : 'da_ordinare';
-    const nextStatus =
+    const rawNextStatus =
       typeof body.status === 'string' && VALID_SPARE_STATUSES.has(body.status)
         ? (body.status as SparePart['status'])
         : fallbackStatus;
+    const nextStatus = sanitizeSpareStatusForItemType(
+      rawNextStatus,
+      resolvedItemType,
+      rawCategory
+    );
 
     const depositAmount =
       typeof body.depositAmount === 'number' &&
@@ -1891,6 +3352,20 @@ async function startServer() {
           ? Math.round(body.purchasePrice * 100) / 100
           : 0
         : existing?.purchasePrice;
+    const purchasePriceVatMode: SparePart['purchasePriceVatMode'] =
+      body.purchasePriceVatMode !== undefined
+        ? body.purchasePriceVatMode === 'excl' || body.purchasePriceVatMode === 'incl'
+          ? body.purchasePriceVatMode
+          : undefined
+        : existing?.purchasePriceVatMode;
+    const purchasePriceExclVat =
+      body.purchasePriceExclVat !== undefined
+        ? typeof body.purchasePriceExclVat === 'number' &&
+          Number.isFinite(body.purchasePriceExclVat) &&
+          body.purchasePriceExclVat > 0
+          ? Math.round(body.purchasePriceExclVat * 100) / 100
+          : undefined
+        : existing?.purchasePriceExclVat;
     const laborCost =
       body.laborCost !== undefined
         ? typeof body.laborCost === 'number' &&
@@ -1900,9 +3375,23 @@ async function startServer() {
           : 0
         : existing?.laborCost;
 
-    const trimmedCustomerName = asString(body.customerName, existing?.customerName ?? '')
+    const trimmedCustomerFirstName = asString(
+      body.customerFirstName,
+      existing?.customerFirstName ?? ''
+    )
       .trim()
-      .slice(0, 120);
+      .slice(0, 80);
+    const trimmedCustomerLastName = asString(
+      body.customerLastName,
+      existing?.customerLastName ?? ''
+    )
+      .trim()
+      .slice(0, 80);
+    const trimmedCustomerName = composeCounterOrderCustomerName(
+      trimmedCustomerFirstName,
+      trimmedCustomerLastName,
+      asString(body.customerName, existing?.customerName ?? '').trim()
+    ).slice(0, 120);
     const trimmedCustomerPhone = asString(body.customerPhone, existing?.customerPhone ?? '')
       .trim()
       .slice(0, 40);
@@ -1916,6 +3405,8 @@ async function startServer() {
       const matchedCustomer = findCustomerForAppointment(db.getData().customers, {
         customerId: requestedCustomerId,
         customerName: trimmedCustomerName,
+        customerFirstName: trimmedCustomerFirstName || undefined,
+        customerLastName: trimmedCustomerLastName || undefined,
         phone: trimmedCustomerPhone,
       });
       if (matchedCustomer) {
@@ -1930,7 +3421,13 @@ async function startServer() {
           realtimeHub.broadcast({ type: 'customer:upserted', customer: savedCustomer });
         }
       } else if (trimmedCustomerName) {
-        const split = splitCustomerFullName(trimmedCustomerName);
+        const split =
+          trimmedCustomerFirstName || trimmedCustomerLastName
+            ? {
+                firstName: trimmedCustomerFirstName || trimmedCustomerLastName,
+                lastName: trimmedCustomerFirstName ? trimmedCustomerLastName : '',
+              }
+            : splitCustomerFullName(trimmedCustomerName);
         if (split.firstName) {
           const newCustomer: Customer = {
             id: `cust_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
@@ -1968,6 +3465,8 @@ async function startServer() {
         asString(body.quality, existing?.quality ?? 'ORIGINALE').trim().slice(0, 80) ||
         'ORIGINALE',
       purchasePrice,
+      purchasePriceVatMode,
+      purchasePriceExclVat,
       laborCost,
       price:
         body.price !== undefined
@@ -1986,6 +3485,8 @@ async function startServer() {
       linkedTicketNumber: asString(body.linkedTicketNumber, existing?.linkedTicketNumber ?? '').trim(),
       customerId: resolvedCustomerId,
       customerName: trimmedCustomerName,
+      customerFirstName: trimmedCustomerFirstName || undefined,
+      customerLastName: trimmedCustomerLastName || undefined,
       customerPhone: trimmedCustomerPhone,
       requestDate,
       deliveryDate,
@@ -2016,18 +3517,33 @@ async function startServer() {
   // Appointments
   app.post('/api/appointments', requireAuth, async (req, res) => {
     const actorId = req.headers['x-client-id'] as string | undefined;
-    const body = req.body as Partial<Appointment> & {
-      googleEventId?: string | null;
-      googleSyncedAt?: string | null;
-    };
-    if (
-      !body ||
-      typeof body.customerName !== 'string' ||
-      !body.customerName.trim() ||
-      typeof body.date !== 'string' ||
-      !ISO_DATE_REGEX.test(body.date.trim())
-    ) {
-      res.status(400).json({ error: 'Nome cliente e data appuntamento valida (AAAA-MM-GG) obbligatori' });
+    const body = req.body as
+      | (Partial<Appointment> & {
+          googleEventId?: string | null;
+          googleSyncedAt?: string | null;
+        })
+      | null
+      | undefined;
+    if (!body || typeof body !== 'object') {
+      res
+        .status(400)
+        .json({ error: 'Cognome o nome cliente e data appuntamento valida (AAAA-MM-GG) obbligatori' });
+      return;
+    }
+    const trimmedFirstName = asString(body.customerFirstName, '').trim().slice(0, 80);
+    const trimmedLastName = asString(body.customerLastName, '').trim().slice(0, 80);
+    const rawCustomerName = asString(body.customerName, '').trim();
+    const composedName = composeCounterOrderCustomerName(
+      trimmedFirstName,
+      trimmedLastName,
+      rawCustomerName
+    ).slice(0, 120);
+    const validatedDate = sanitizeIsoDateInput(asString(body.date, ''));
+
+    if (!composedName || !validatedDate) {
+      res
+        .status(400)
+        .json({ error: 'Cognome o nome cliente e data appuntamento valida (AAAA-MM-GG) obbligatori' });
       return;
     }
     const now = new Date().toISOString();
@@ -2061,7 +3577,7 @@ async function startServer() {
           ? body.googleSyncedAt
           : existing?.googleSyncedAt;
 
-    const trimmedName = body.customerName.trim();
+    const trimmedName = composedName;
     const trimmedPhone = asString(body.phone, '').trim();
     const requestedCustomerId =
       typeof body.customerId === 'string' && body.customerId.trim()
@@ -2072,10 +3588,18 @@ async function startServer() {
     const matchedCustomer = findCustomerForAppointment(db.getData().customers, {
       customerId: requestedCustomerId,
       customerName: trimmedName,
+      customerFirstName: trimmedFirstName || undefined,
+      customerLastName: trimmedLastName || undefined,
       phone: trimmedPhone,
     });
     let resolvedCustomerId = matchedCustomer?.id;
+    let resolvedFirstName = trimmedFirstName;
+    let resolvedLastName = trimmedLastName;
     if (matchedCustomer) {
+      if (!resolvedFirstName && !resolvedLastName) {
+        resolvedFirstName = (matchedCustomer.firstName || '').trim();
+        resolvedLastName = (matchedCustomer.lastName || '').trim();
+      }
       if (trimmedPhone && !matchedCustomer.phone.trim()) {
         const updatedCustomer: Customer = {
           ...matchedCustomer,
@@ -2086,7 +3610,13 @@ async function startServer() {
         realtimeHub.broadcast({ type: 'customer:upserted', customer: savedCustomer });
       }
     } else if (trimmedName) {
-      const split = splitCustomerFullName(trimmedName);
+      const split =
+        trimmedFirstName || trimmedLastName
+          ? {
+              firstName: trimmedFirstName || trimmedLastName,
+              lastName: trimmedFirstName ? trimmedLastName : '',
+            }
+          : splitCustomerFullName(trimmedName);
       if (split.firstName) {
         const newCustomer: Customer = {
           id: `cust_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
@@ -2118,10 +3648,12 @@ async function startServer() {
           : `apt_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`),
       customerId: resolvedCustomerId,
       customerName: trimmedName,
+      customerFirstName: resolvedFirstName || undefined,
+      customerLastName: resolvedLastName || undefined,
       phone: trimmedPhone,
       deviceModel: asString(body.deviceModel, '').trim(),
       reason: asString(body.reason, '').trim(),
-      date: body.date.trim(),
+      date: validatedDate,
       timeSlot: asString(body.timeSlot, '10:00 - 10:30').trim() || '10:00 - 10:30',
       status: nextStatus,
       completedAt: nextCompletedAt,
@@ -2147,8 +3679,306 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Reminders (Promemoria)
+  app.post('/api/reminders', requireAuth, async (req, res) => {
+    const actorId = req.headers['x-client-id'] as string | undefined;
+    const body = req.body as Partial<Reminder> | null | undefined;
+    if (!body || typeof body !== 'object') {
+      res.status(400).json({ error: 'Inserisci una data valida per il promemoria.' });
+      return;
+    }
+    const dateValue = sanitizeIsoDateInput(asString(body.date, ''));
+    const trimmedCustomerName = asString(body.customerName, '').trim().slice(0, 140);
+    const trimmedPhone = asString(body.phone, '').trim().slice(0, 50);
+    const trimmedActivity = asString(body.activity, '').trim().slice(0, 1000);
+
+    if (!dateValue) {
+      res.status(400).json({ error: 'Inserisci una data valida per il promemoria.' });
+      return;
+    }
+    if (!trimmedCustomerName) {
+      res.status(400).json({ error: 'Inserisci il nome del cliente.' });
+      return;
+    }
+    if (!trimmedActivity) {
+      res.status(400).json({ error: "Inserisci l'attività da svolgere." });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const existing =
+      typeof body.id === 'string' && body.id.trim()
+        ? db.getData().reminders.find((r) => r.id === body.id?.trim())
+        : undefined;
+
+    const nextStatus: Reminder['status'] =
+      body.status === 'completato' ? 'completato' : 'attivo';
+    let nextCompletedAt: string | undefined;
+    if (nextStatus === 'completato') {
+      if (existing?.status === 'completato' && existing.completedAt) {
+        nextCompletedAt = existing.completedAt;
+      } else if (typeof body.completedAt === 'string' && body.completedAt.trim()) {
+        nextCompletedAt = body.completedAt.trim();
+      } else {
+        nextCompletedAt = now;
+      }
+    } else {
+      nextCompletedAt = undefined;
+    }
+
+    const reminder: Reminder = {
+      id:
+        existing?.id ||
+        (typeof body.id === 'string' && body.id.trim()
+          ? body.id.trim()
+          : `rem_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`),
+      date: dateValue,
+      customerId:
+        typeof body.customerId === 'string' && body.customerId.trim()
+          ? body.customerId.trim()
+          : existing?.customerId,
+      customerName: trimmedCustomerName,
+      phone: trimmedPhone,
+      activity: trimmedActivity,
+      status: nextStatus,
+      completedAt: nextCompletedAt,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+
+    const saved = await db.upsertReminder(reminder);
+    realtimeHub.broadcast({ type: 'reminder:upserted', reminder: saved, actorId });
+    res.json(saved);
+  });
+
+  app.delete('/api/reminders/:id', requireAuth, async (req, res) => {
+    const actorId = req.headers['x-client-id'] as string | undefined;
+    const deleted = await db.deleteReminder(req.params.id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Promemoria non trovato' });
+      return;
+    }
+    realtimeHub.broadcast({ type: 'reminder:deleted', id: req.params.id, actorId });
+    res.json({ ok: true });
+  });
+
+  // Used device purchases (Acquisto usato)
+  app.post('/api/used-purchases', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const actorId = req.headers['x-client-id'] as string | undefined;
+    const body = req.body as Partial<UsedPurchase> | null | undefined;
+    if (!body || typeof body !== 'object') {
+      res.status(400).json({ error: 'Dati acquisto usato incompleti.' });
+      return;
+    }
+
+    const sellerLastName = sanitizeSafeDatabaseText(asString(body.sellerLastName, ''))
+      .trim()
+      .slice(0, 120);
+    const sellerFirstName = sanitizeSafeDatabaseText(asString(body.sellerFirstName, ''))
+      .trim()
+      .slice(0, 120);
+    const sellerPhone = sanitizeSafeDatabaseText(asString(body.sellerPhone, ''))
+      .trim()
+      .slice(0, 60);
+    const documentType = sanitizeSafeDatabaseText(asString(body.documentType, ''))
+      .trim()
+      .slice(0, 80);
+    const documentNumber = sanitizeSafeDatabaseText(asString(body.documentNumber, ''))
+      .trim()
+      .slice(0, 80)
+      .toUpperCase();
+    const documentIssueDate = sanitizeIsoDateInput(asString(body.documentIssueDate, ''));
+    const documentExpiryDate = sanitizeIsoDateInput(asString(body.documentExpiryDate, ''));
+    const brand = sanitizeSafeDatabaseText(asString(body.brand, '')).trim().slice(0, 80);
+    const model = sanitizeSafeDatabaseText(asString(body.model, '')).trim().slice(0, 120);
+    const imeiOrSerial = sanitizeImeiOrSerial(
+      sanitizeSafeDatabaseText(asString(body.imeiOrSerial, '')).slice(0, 120)
+    );
+    const purchasePrice = sanitizeEuroAmount(body.purchasePrice);
+    const paymentMethod = normalizeUsedPurchasePaymentMethod(body.paymentMethod);
+    const purchaseDate =
+      sanitizeIsoDateInput(asString(body.purchaseDate, '')) || getItalianDateInputValue();
+    const rawTime = sanitizeDeliveryTimeInput(asString(body.purchaseTime, ''));
+    const purchaseTime = rawTime || '00:00';
+
+    if (!sellerLastName || !sellerFirstName) {
+      res.status(400).json({ error: 'Inserisci sia il cognome sia il nome del venditore.' });
+      return;
+    }
+    if (!sellerPhone) {
+      res.status(400).json({ error: 'Inserisci il numero di cellulare del venditore.' });
+      return;
+    }
+    if (!documentType || !documentNumber) {
+      res
+        .status(400)
+        .json({ error: 'Inserisci il tipo e il numero del documento di riconoscimento.' });
+      return;
+    }
+    if (!documentIssueDate || !documentExpiryDate) {
+      res.status(400).json({
+        error: 'Inserisci sia la data di rilascio sia la data di scadenza del documento.',
+      });
+      return;
+    }
+    if (documentExpiryDate < documentIssueDate) {
+      res.status(400).json({
+        error: 'La data di scadenza del documento non può essere precedente alla data di rilascio.',
+      });
+      return;
+    }
+    if (!brand || !model) {
+      res.status(400).json({ error: 'Inserisci sia la marca sia il modello del dispositivo.' });
+      return;
+    }
+    if (!imeiOrSerial) {
+      res.status(400).json({ error: "Inserisci l'IMEI o il numero seriale del dispositivo." });
+      return;
+    }
+    if (typeof purchasePrice !== 'number' || !Number.isFinite(purchasePrice) || purchasePrice <= 0) {
+      res.status(400).json({ error: 'Inserisci un prezzo di acquisto valido maggiore di zero.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const allUsedPurchases = db.getData().usedPurchases;
+    const existing =
+      typeof body.id === 'string' && body.id.trim()
+        ? allUsedPurchases.find((u) => u.id === body.id?.trim())
+        : undefined;
+
+    const requestedProgressive = sanitizeUsedPurchaseProgressiveNumber(body.progressiveNumber);
+    let progressiveNumber: string;
+    if (requestedProgressive) {
+      if (
+        hasDuplicateUsedPurchaseProgressiveNumber(
+          allUsedPurchases,
+          requestedProgressive,
+          existing?.id
+        )
+      ) {
+        res.status(409).json({
+          error: `Il numero progressivo "${requestedProgressive}" è già utilizzato da un altro modulo.`,
+        });
+        return;
+      }
+      progressiveNumber = requestedProgressive;
+    } else if (existing?.progressiveNumber) {
+      progressiveNumber = existing.progressiveNumber;
+    } else {
+      progressiveNumber = findNextUsedPurchaseProgressiveNumber(allUsedPurchases);
+    }
+
+    const purchasePlace = sanitizeSafeDatabaseText(
+      asString(body.purchasePlace, existing?.purchasePlace ?? '')
+    )
+      .trim()
+      .slice(0, 120);
+
+    let sellerSignature: string | undefined;
+    let sellerSignedAt: string | undefined;
+    if (body.sellerSignature === undefined) {
+      sellerSignature = existing?.sellerSignature;
+      sellerSignedAt = existing?.sellerSignedAt;
+    } else if (
+      typeof body.sellerSignature === 'string' &&
+      isAllowedPngSignatureInput(body.sellerSignature, MAX_SIGNATURE_DATA_URL_LENGTH)
+    ) {
+      sellerSignature = body.sellerSignature.trim();
+      sellerSignedAt =
+        typeof body.sellerSignedAt === 'string' && body.sellerSignedAt.trim()
+          ? body.sellerSignedAt.trim().slice(0, 40)
+          : existing?.sellerSignedAt || now;
+    } else {
+      sellerSignature = undefined;
+      sellerSignedAt = undefined;
+    }
+
+    let documentAttachments: UsedPurchaseDocumentAttachment[] | undefined;
+    if (body.documentAttachments === undefined) {
+      documentAttachments = existing?.documentAttachments;
+    } else if (Array.isArray(body.documentAttachments)) {
+      const cleanDocs: UsedPurchaseDocumentAttachment[] = [];
+      for (const rawDoc of body.documentAttachments.slice(0, MAX_USED_PURCHASE_DOCUMENTS)) {
+        if (!rawDoc || typeof rawDoc !== 'object') continue;
+        const dataUrl = typeof rawDoc.dataUrl === 'string' ? rawDoc.dataUrl.trim() : '';
+        if (!isValidUsedPurchaseDocumentDataUrl(dataUrl)) continue;
+        const name = sanitizeSafeFilename(
+          typeof rawDoc.name === 'string' && rawDoc.name.trim() ? rawDoc.name.trim() : 'documento',
+          'documento'
+        ).slice(0, 140);
+        const mimeType =
+          typeof rawDoc.mimeType === 'string' && rawDoc.mimeType.trim()
+            ? rawDoc.mimeType.trim().slice(0, 80)
+            : dataUrl.endsWith('.pdf') || dataUrl.startsWith('data:application/pdf')
+              ? 'application/pdf'
+              : 'image/jpeg';
+        const docId =
+          typeof rawDoc.id === 'string' && rawDoc.id.trim()
+            ? rawDoc.id.trim().slice(0, 80)
+            : `udoc_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+        const addedAt =
+          typeof rawDoc.addedAt === 'string' && rawDoc.addedAt.trim()
+            ? rawDoc.addedAt.trim().slice(0, 40)
+            : now;
+        cleanDocs.push({
+          id: docId,
+          name,
+          mimeType,
+          dataUrl,
+          addedAt,
+        });
+      }
+      documentAttachments = cleanDocs;
+    }
+
+    const record: UsedPurchase = {
+      id:
+        existing?.id ||
+        (typeof body.id === 'string' && body.id.trim()
+          ? body.id.trim()
+          : `used_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`),
+      progressiveNumber,
+      sellerLastName,
+      sellerFirstName,
+      sellerPhone,
+      documentType,
+      documentNumber,
+      documentIssueDate,
+      documentExpiryDate,
+      brand,
+      model,
+      imeiOrSerial,
+      purchasePrice,
+      paymentMethod,
+      purchaseDate,
+      purchaseTime,
+      ...(purchasePlace ? { purchasePlace } : {}),
+      ...(sellerSignature ? { sellerSignature, sellerSignedAt } : {}),
+      ...(documentAttachments && documentAttachments.length > 0 ? { documentAttachments } : {}),
+      operatorName: existing?.operatorName || req.operator?.displayName || 'Operatore',
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+
+    const saved = await db.upsertUsedPurchase(record);
+    realtimeHub.broadcast({ type: 'usedPurchase:upserted', usedPurchase: saved, actorId });
+    res.json(saved);
+  });
+
+  app.delete('/api/used-purchases/:id', requireAuth, async (req, res) => {
+    const actorId = req.headers['x-client-id'] as string | undefined;
+    const deleted = await db.deleteUsedPurchase(req.params.id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Acquisto usato non trovato' });
+      return;
+    }
+    realtimeHub.broadcast({ type: 'usedPurchase:deleted', id: req.params.id, actorId });
+    res.json({ ok: true });
+  });
+
   // Settings & NAS management
-  app.put('/api/settings', requireAuth, async (req, res) => {
+  app.put('/api/settings', requireAuth, async (req: AuthenticatedRequest, res) => {
     const actorId = req.headers['x-client-id'] as string | undefined;
     const next = req.body as ShopSettings;
     if (!next || !Array.isArray(next.statuses) || !Array.isArray(next.columns)) {
@@ -2163,110 +3993,265 @@ async function startServer() {
       return;
     }
     const currentSettings = db.getData().settings;
+    const currentBackupCfg = normalizeAutoBackupSettings(currentSettings.autoBackup);
+    const requestedBackupCfg = next.autoBackup
+      ? normalizeAutoBackupSettings({ ...currentBackupCfg, ...next.autoBackup })
+      : currentBackupCfg;
+    const storageFoldersChanged =
+      requestedBackupCfg.destinationFolder !== currentBackupCfg.destinationFolder ||
+      requestedBackupCfg.mediaFolder !== currentBackupCfg.mediaFolder;
+    if (storageFoldersChanged && req.operator?.role !== 'admin') {
+      res.status(403).json({
+        error:
+          'Solo un operatore Amministratore può modificare le cartelle di salvataggio backup o media.',
+      });
+      return;
+    }
+
     const normalizedTypes = normalizeDeviceTypes(next.deviceTypes);
     const normalizedBrands = normalizeDeviceBrands(next.deviceBrands);
     const normalizedFaults = normalizeQuickFaults(next.quickFaults);
     const normalizedRepairParts = normalizeRepairPartPresets(next.repairPartPresets);
     const normalizedSpareCategories = normalizeSpareCategories(next.spareCategories);
     const normalizedSpareQualities = normalizeSpareQualities(next.spareQualities);
-    const saved = await db.updateSettings({
-      ...next,
-      shopName: asString(next.shopName, currentSettings.shopName).trim() || currentSettings.shopName,
-      defaultVatRate:
-        typeof next.defaultVatRate === 'number' &&
-        Number.isFinite(next.defaultVatRate) &&
-        next.defaultVatRate >= 0 &&
-        next.defaultVatRate <= 100
-          ? next.defaultVatRate
-          : currentSettings.defaultVatRate,
-      nasFolderLabel: currentSettings.nasFolderLabel,
-      shopEmail: normalizedShopEmail,
-      shopLogo: sanitizeShopLogoDataUrl(next.shopLogo),
-      shopOpeningHours: typeof next.shopOpeningHours === 'string' ? next.shopOpeningHours.trim() : '',
-      deviceTypes: normalizedTypes,
-      hiddenDeviceTypes: normalizeHiddenDeviceTypes(next.hiddenDeviceTypes, normalizedTypes),
-      deviceBrands: normalizedBrands,
-      hiddenDeviceBrands: normalizeHiddenDeviceBrands(next.hiddenDeviceBrands, normalizedBrands),
-      quickFaults: normalizedFaults,
-      hiddenQuickFaults: normalizeHiddenQuickFaults(next.hiddenQuickFaults, normalizedFaults),
-      repairPartPresets: normalizedRepairParts,
-      hiddenRepairPartPresets: normalizeHiddenRepairPartPresets(
-        next.hiddenRepairPartPresets,
-        normalizedRepairParts
-      ),
-      spareCategories: normalizedSpareCategories,
-      hiddenSpareCategories: normalizeHiddenSpareCategories(
-        next.hiddenSpareCategories,
-        normalizedSpareCategories
-      ),
-      spareQualities: normalizedSpareQualities,
-      hiddenSpareQualities: normalizeHiddenSpareQualities(
-        next.hiddenSpareQualities,
-        normalizedSpareQualities
-      ),
-      quoteColumns: normalizeQuoteColumns(
-        next.quoteColumns !== undefined ? next.quoteColumns : currentSettings.quoteColumns
-      ),
-      customerFields: normalizeCustomerFields(
-        next.customerFields !== undefined ? next.customerFields : currentSettings.customerFields
-      ),
-      whatsappTemplates: normalizeWhatsAppTemplates(next.whatsappTemplates),
-      receiptConditions: normalizeReceiptConditions(
-        next.receiptConditions !== undefined
-          ? next.receiptConditions
-          : currentSettings.receiptConditions
-      ),
-      autoBackup: next.autoBackup ? normalizeAutoBackupSettings(next.autoBackup) : undefined,
-      technicianSignature:
-        next.technicianSignature === undefined
-          ? currentSettings.technicianSignature
-          : typeof next.technicianSignature === 'string' &&
-              next.technicianSignature.length >= 100 &&
-              next.technicianSignature.length <= MAX_SIGNATURE_DATA_URL_LENGTH &&
-              PNG_SIGNATURE_REGEX.test(next.technicianSignature)
-            ? next.technicianSignature
-            : undefined,
-      technicianSignatureSignedAt:
-        next.technicianSignature === undefined
-          ? currentSettings.technicianSignatureSignedAt
-          : typeof next.technicianSignature === 'string' &&
-              next.technicianSignature.length >= 100 &&
-              next.technicianSignature.length <= MAX_SIGNATURE_DATA_URL_LENGTH &&
-              PNG_SIGNATURE_REGEX.test(next.technicianSignature)
-            ? typeof next.technicianSignatureSignedAt === 'string' &&
-              next.technicianSignatureSignedAt.trim()
-              ? next.technicianSignatureSignedAt.trim()
-              : new Date().toISOString()
-            : undefined,
-      technicianSignatureName:
-        next.technicianSignature === undefined
-          ? currentSettings.technicianSignatureName
-          : typeof next.technicianSignature === 'string' &&
-              next.technicianSignature.length >= 100 &&
-              next.technicianSignature.length <= MAX_SIGNATURE_DATA_URL_LENGTH &&
-              PNG_SIGNATURE_REGEX.test(next.technicianSignature)
-            ? asString(next.technicianSignatureName, 'Tecnico').trim().slice(0, 80) || 'Tecnico'
-            : undefined,
-    });
-    realtimeHub.broadcast({ type: 'settings:updated', settings: saved, actorId });
-    res.json(saved);
+    try {
+      const saved = await db.updateSettings({
+        ...next,
+        shopName: asString(next.shopName, currentSettings.shopName).trim() || currentSettings.shopName,
+        shopAddress: asString(next.shopAddress, currentSettings.shopAddress).trim(),
+        shopPhone: asString(next.shopPhone, currentSettings.shopPhone).trim(),
+        shopVatNumber: asString(next.shopVatNumber, currentSettings.shopVatNumber).trim(),
+        defaultVatRate:
+          typeof next.defaultVatRate === 'number' &&
+          Number.isFinite(next.defaultVatRate) &&
+          next.defaultVatRate >= 0 &&
+          next.defaultVatRate <= 100
+            ? next.defaultVatRate
+            : currentSettings.defaultVatRate,
+        nasFolderLabel: currentSettings.nasFolderLabel,
+        shopEmail: normalizedShopEmail,
+        shopLogo: sanitizeShopLogoDataUrl(next.shopLogo),
+        shopStamp: sanitizeShopLogoDataUrl(
+          next.shopStamp !== undefined ? next.shopStamp : currentSettings.shopStamp
+        ),
+        shopOpeningHours: asString(next.shopOpeningHours, '').trim(),
+        deviceTypes: normalizedTypes,
+        hiddenDeviceTypes: normalizeHiddenDeviceTypes(next.hiddenDeviceTypes, normalizedTypes),
+        deviceBrands: normalizedBrands,
+        hiddenDeviceBrands: normalizeHiddenDeviceBrands(next.hiddenDeviceBrands, normalizedBrands),
+        quickFaults: normalizedFaults,
+        hiddenQuickFaults: normalizeHiddenQuickFaults(next.hiddenQuickFaults, normalizedFaults),
+        repairPartPresets: normalizedRepairParts,
+        hiddenRepairPartPresets: normalizeHiddenRepairPartPresets(
+          next.hiddenRepairPartPresets,
+          normalizedRepairParts
+        ),
+        spareCategories: normalizedSpareCategories,
+        hiddenSpareCategories: normalizeHiddenSpareCategories(
+          next.hiddenSpareCategories,
+          normalizedSpareCategories
+        ),
+        spareQualities: normalizedSpareQualities,
+        hiddenSpareQualities: normalizeHiddenSpareQualities(
+          next.hiddenSpareQualities,
+          normalizedSpareQualities
+        ),
+        quoteColumns: normalizeQuoteColumns(
+          next.quoteColumns !== undefined ? next.quoteColumns : currentSettings.quoteColumns
+        ),
+        customerFields: normalizeCustomerFields(
+          next.customerFields !== undefined ? next.customerFields : currentSettings.customerFields
+        ),
+        whatsappTemplates: normalizeWhatsAppTemplates(next.whatsappTemplates),
+        receiptConditions: normalizeReceiptConditions(
+          next.receiptConditions !== undefined
+            ? next.receiptConditions
+            : currentSettings.receiptConditions
+        ),
+        autoBackup: requestedBackupCfg,
+        printSettings: normalizePrintSettings(
+          next.printSettings !== undefined
+            ? next.printSettings
+            : currentSettings.printSettings
+        ),
+        usedValuationLinks: normalizeUsedValuationLinks(
+          next.usedValuationLinks !== undefined
+            ? next.usedValuationLinks
+            : currentSettings.usedValuationLinks
+        ),
+        technicianSignature:
+          next.technicianSignature === undefined
+            ? currentSettings.technicianSignature
+            : isAllowedPngSignatureInput(next.technicianSignature, MAX_SIGNATURE_DATA_URL_LENGTH)
+              ? next.technicianSignature.trim()
+              : undefined,
+        technicianSignatureSignedAt:
+          next.technicianSignature === undefined
+            ? currentSettings.technicianSignatureSignedAt
+            : isAllowedPngSignatureInput(next.technicianSignature, MAX_SIGNATURE_DATA_URL_LENGTH)
+              ? typeof next.technicianSignatureSignedAt === 'string' &&
+                next.technicianSignatureSignedAt.trim()
+                ? next.technicianSignatureSignedAt.trim()
+                : new Date().toISOString()
+              : undefined,
+        technicianSignatureName:
+          next.technicianSignature === undefined
+            ? currentSettings.technicianSignatureName
+            : isAllowedPngSignatureInput(next.technicianSignature, MAX_SIGNATURE_DATA_URL_LENGTH)
+              ? asString(next.technicianSignatureName, 'Tecnico').trim().slice(0, 80) || 'Tecnico'
+              : undefined,
+      });
+      realtimeHub.broadcast({ type: 'settings:updated', settings: saved, actorId });
+      res.json(saved);
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Impossibile aggiornare le impostazioni di salvataggio dati.',
+      });
+    }
+  });
+
+  // System Printers & Direct Printing (Impostazioni di stampa)
+  app.get('/api/printers', requireAuth, async (_req, res) => {
+    try {
+      const info = await discoverSystemPrinters();
+      res.json(info);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Impossibile rilevare le stampanti di sistema.',
+      });
+    }
+  });
+
+  app.post('/api/printers/print-receipt', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const body = req.body as
+      | {
+          repairId?: unknown;
+          profileKey?: unknown;
+          overrideProfile?: unknown;
+        }
+      | null
+      | undefined;
+    if (!body || typeof body !== 'object') {
+      res.status(400).json({ error: 'Richiesta di stampa non valida.' });
+      return;
+    }
+    const repairId = typeof body.repairId === 'string' ? body.repairId.trim() : '';
+    const profileKey = body.profileKey;
+    if (!repairId || !isValidPrintProfileKey(profileKey)) {
+      res.status(400).json({ error: 'Scheda o profilo di stampa non valido.' });
+      return;
+    }
+
+    const data = db.getData();
+    const repair = data.repairs.find((r) => r.id === repairId);
+    if (!repair) {
+      res.status(404).json({ error: 'Scheda di riparazione non trovata.' });
+      return;
+    }
+
+    try {
+      const savedProfile = getPrintProfileForDocument(data.settings, profileKey);
+      const effectiveProfile =
+        body.overrideProfile && typeof body.overrideProfile === 'object'
+          ? normalizePrintProfileConfig(body.overrideProfile, savedProfile)
+          : savedProfile;
+
+      const meta = PRINT_PROFILE_META[profileKey];
+      const operators = db.getOperatorsSafe();
+      const currentOp = operators.find((o) => o.id === req.operator?.operatorId) ?? null;
+      const resolvedTech = resolveTechnicianSignatureForReceipt(
+        repair,
+        operators,
+        currentOp,
+        data.settings
+      );
+      const pdfBytes = generateReceiptPdf({
+        mode: meta.mode,
+        repair,
+        settings: data.settings,
+        statuses: data.settings.statuses,
+        profile: effectiveProfile,
+        technicianName: resolvedTech?.technicianName || repair.assignedOperator || req.operator?.displayName,
+      });
+      const jobTitle = `${meta.title} ${repair.ticketNumber}`;
+      const result = await sendPdfToSystemPrinter(pdfBytes, effectiveProfile, jobTitle);
+      res.json(result);
+    } catch {
+      res.status(500).json({ error: 'Errore durante la preparazione della stampa diretta.' });
+    }
+  });
+
+  app.post('/api/printers/test', requireAuth, async (req: AuthenticatedRequest, res) => {
+    const body = req.body as
+      | {
+          profileKey?: unknown;
+          profile?: unknown;
+        }
+      | null
+      | undefined;
+    if (!body || typeof body !== 'object' || !isValidPrintProfileKey(body.profileKey)) {
+      res.status(400).json({ error: 'Profilo di stampa non valido per il test.' });
+      return;
+    }
+    try {
+      const data = db.getData();
+      const savedProfile = getPrintProfileForDocument(data.settings, body.profileKey);
+      const effectiveProfile =
+        body.profile && typeof body.profile === 'object'
+          ? normalizePrintProfileConfig(body.profile, savedProfile)
+          : savedProfile;
+      const meta = PRINT_PROFILE_META[body.profileKey];
+      const pdfBytes = generatePrinterTestPagePdf({
+        profileKey: body.profileKey,
+        profileLabel: meta.title,
+        groupLabel: meta.groupLabel,
+        profile: effectiveProfile,
+        shop: {
+          shopName: data.settings.shopName,
+          shopAddress: data.settings.shopAddress,
+          shopPhone: data.settings.shopPhone,
+        },
+      });
+      const result = await sendPdfToSystemPrinter(
+        pdfBytes,
+        effectiveProfile,
+        `Prova Stampa - ${meta.groupLabel} ${meta.title}`
+      );
+      res.json(result);
+    } catch {
+      res.status(500).json({ error: 'Errore durante la generazione della stampa di prova.' });
+    }
   });
 
   app.get('/api/backups/info', requireAuth, (_req, res) => {
     res.json(db.getBackupInfo());
   });
 
-  app.post('/api/backups/run', requireAuth, async (req, res) => {
+  app.post('/api/backups/run', requireAuth, async (req: AuthenticatedRequest, res) => {
     const actorId = req.headers['x-client-id'] as string | undefined;
-    const rawScope = req.body?.scope;
-    const scope: AutoBackupScope | undefined =
-      rawScope === 'full_app' || rawScope === 'database' ? rawScope : undefined;
-    const destinationFolder =
+    const rawDestinationFolder =
       typeof req.body?.destinationFolder === 'string' ? req.body.destinationFolder : undefined;
+    const currentBackupCfg = normalizeAutoBackupSettings(db.getData().settings.autoBackup);
+    const requestedFolder =
+      rawDestinationFolder !== undefined
+        ? sanitizeBackupFolderPath(rawDestinationFolder)
+        : currentBackupCfg.destinationFolder;
+    if (
+      requestedFolder !== currentBackupCfg.destinationFolder &&
+      req.operator?.role !== 'admin'
+    ) {
+      res.status(403).json({
+        error:
+          'Solo un operatore Amministratore può cambiare la cartella di destinazione del backup.',
+      });
+      return;
+    }
     try {
       const backup = await db.createBackupSnapshot({
-        scope,
-        destinationFolder,
+        destinationFolder: requestedFolder,
         trigger: 'manual',
       });
       const settings = db.getData().settings;
@@ -2283,18 +4268,122 @@ async function startServer() {
     }
   });
 
-  app.get('/api/backups/download/:filename', requireAuth, (req, res) => {
+  app.post('/api/backups/pick-folder', requireAuth, requireAdmin, async (req, res) => {
+    const remoteAddress = req.socket.remoteAddress || req.ip;
+    if (!canLaunchNativeFolderPicker(remoteAddress)) {
+      res.json({ supported: false, cancelled: false });
+      return;
+    }
+    const result = await openNativeOsFolderPicker();
+    res.json(result);
+  });
+
+  app.get('/api/backups/browse-folders', requireAuth, requireAdmin, (req, res) => {
+    const requestedDir = typeof req.query.dir === 'string' ? req.query.dir : undefined;
+    const remoteAddress = req.socket.remoteAddress || req.ip;
+    const nativeAvailable = canLaunchNativeFolderPicker(remoteAddress);
+    const result = listServerFolders(requestedDir, db.getActiveDir(), nativeAvailable);
+    res.json(result);
+  });
+
+  app.post('/api/backups/create-folder', requireAuth, requireAdmin, (req, res) => {
+    const parentDir = typeof req.body?.parentDir === 'string' ? req.body.parentDir : '';
+    const name = typeof req.body?.name === 'string' ? req.body.name : '';
+    try {
+      const createdPath = createSubfolderInDir(parentDir, name);
+      res.status(201).json({ path: createdPath });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Impossibile creare la cartella',
+      });
+    }
+  });
+
+  const rawSqliteBodyParser = express.raw({
+    type: ['application/octet-stream', 'application/x-sqlite3', 'application/vnd.sqlite3'],
+    limit: '80mb',
+  });
+
+  app.post('/api/backups/inspect', requireAuth, requireAdmin, rawSqliteBodyParser, async (req, res) => {
+    try {
+      const buffer = Buffer.isBuffer(req.body) ? req.body : null;
+      if (!buffer || buffer.length === 0) {
+        res.status(400).json({ error: 'Nessun file database SQLite ricevuto.' });
+        return;
+      }
+      const rawNameHeader = req.headers['x-backup-filename'];
+      let decodedHeaderName = 'backup.db';
+      if (typeof rawNameHeader === 'string' && rawNameHeader.trim()) {
+        const trimmed = rawNameHeader.trim();
+        try {
+          decodedHeaderName = decodeURIComponent(trimmed);
+        } catch {
+          decodedHeaderName = trimmed;
+        }
+      }
+      const filename = sanitizeSafeFilename(decodedHeaderName, 'backup.db');
+      const result = await db.inspectSqliteBackupBuffer(buffer, filename);
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Il file selezionato non è un database SQLite valido.',
+      });
+    }
+  });
+
+  app.post('/api/backups/restore', requireAuth, requireAdmin, rawSqliteBodyParser, async (req, res) => {
+    const actorId = req.headers['x-client-id'] as string | undefined;
+    try {
+      let result;
+      if (Buffer.isBuffer(req.body)) {
+        if (req.body.length === 0) {
+          res.status(400).json({ error: 'File di backup SQLite vuoto.' });
+          return;
+        }
+        result = await db.restoreDatabaseFromSqliteBuffer(req.body);
+      } else if (req.body?.source === 'existing') {
+        const filename = typeof req.body?.filename === 'string' ? req.body.filename : '';
+        const folder = typeof req.body?.folder === 'string' ? req.body.folder : undefined;
+        const filePath = db.resolveDownloadableBackupPath(filename, folder);
+        if (!filePath) {
+          res.status(404).json({ error: 'File di backup SQLite selezionato non trovato.' });
+          return;
+        }
+        result = await db.restoreDatabaseFromSqliteFile(filePath);
+      } else {
+        res.status(400).json({ error: 'Origine ripristino SQLite non valida.' });
+        return;
+      }
+
+      realtimeHub.broadcast({ type: 'database:restored', actorId });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Errore durante il ripristino del backup SQLite',
+      });
+    }
+  });
+
+  app.get('/api/backups/download/:filename', requireAuth, requireAdmin, (req, res) => {
     const folder = typeof req.query.folder === 'string' ? req.query.folder : undefined;
     const filePath = db.resolveDownloadableBackupPath(req.params.filename, folder);
     if (!filePath) {
-      res.status(404).json({ error: 'File di backup non trovato' });
+      res.status(404).json({ error: 'File di backup SQLite non trovato' });
       return;
     }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.type('application/x-sqlite3');
     res.download(filePath, path.basename(filePath));
   });
 
-  app.post('/api/nas/backup', requireAuth, async (_req, res) => {
+  app.post('/api/nas/backup', requireAuth, async (req, res) => {
+    const actorId = req.headers['x-client-id'] as string | undefined;
     const backup = await db.createBackupSnapshot({ trigger: 'manual' });
+    const settings = db.getData().settings;
+    realtimeHub.broadcast({ type: 'settings:updated', settings, actorId });
     res.json({ backup, nasInfo: db.getNasInfo(), backupInfo: db.getBackupInfo() });
   });
 
@@ -2319,26 +4408,26 @@ async function startServer() {
     const { username, displayName, role, password, signatureDataUrl, signatureSignedAt } = req.body ?? {};
     if (
       typeof username !== 'string' ||
+      username.trim().length < 2 ||
       typeof displayName !== 'string' ||
+      displayName.trim().length < 2 ||
       typeof password !== 'string' ||
       password.length < 6
     ) {
-      res.status(400).json({ error: 'Dati operatore non validi (password min 6 caratteri)' });
+      res
+        .status(400)
+        .json({ error: 'Dati operatore non validi (username/nome min 2 caratteri, password min 6)' });
       return;
     }
     const validRole: OperatorRole =
       role === 'admin' || role === 'tecnico' || role === 'accettazione' ? role : 'tecnico';
     let cleanSignature: string | undefined;
     if (validRole === 'tecnico' && typeof signatureDataUrl === 'string' && signatureDataUrl.trim()) {
-      if (
-        signatureDataUrl.length < 100 ||
-        signatureDataUrl.length > MAX_SIGNATURE_DATA_URL_LENGTH ||
-        !PNG_SIGNATURE_REGEX.test(signatureDataUrl)
-      ) {
+      if (!isAllowedPngSignatureInput(signatureDataUrl, MAX_SIGNATURE_DATA_URL_LENGTH)) {
         res.status(400).json({ error: 'Formato firma tecnico non valido.' });
         return;
       }
-      cleanSignature = signatureDataUrl;
+      cleanSignature = signatureDataUrl.trim();
     }
     const cleanSignedAt =
       cleanSignature && typeof signatureSignedAt === 'string' && signatureSignedAt.trim()
@@ -2375,15 +4464,11 @@ async function startServer() {
     const rawSignedAt = req.body?.signatureSignedAt;
     let nextSig: string | null = null;
     if (typeof rawSignature === 'string' && rawSignature.trim()) {
-      if (
-        rawSignature.length < 100 ||
-        rawSignature.length > MAX_SIGNATURE_DATA_URL_LENGTH ||
-        !PNG_SIGNATURE_REGEX.test(rawSignature)
-      ) {
+      if (!isAllowedPngSignatureInput(rawSignature, MAX_SIGNATURE_DATA_URL_LENGTH)) {
         res.status(400).json({ error: 'Formato firma tecnico non valido.' });
         return;
       }
-      nextSig = rawSignature;
+      nextSig = rawSignature.trim();
     }
     const updated = await db.updateOperator(target.id, {
       signatureDataUrl: nextSig,
@@ -2420,19 +4505,203 @@ async function startServer() {
       }
     }
     await db.deleteOperator(req.params.id);
+    realtimeHub.disconnectOperator(req.params.id);
     const operators = db.getOperatorsSafe();
     realtimeHub.broadcast({ type: 'operators:updated', operators });
     res.json({ operators });
   });
 
+  // App memory, cache & database health maintenance (non-destructive, authenticated)
+  const countActiveTempSessions = () =>
+    signatureSessions.size +
+    printSessions.size +
+    photoSessions.size +
+    aestheticProofSessions.size +
+    patternSessions.size;
+
+  const clearExpiredServerCaches = (): number => {
+    const before = countActiveTempSessions();
+    pruneSignatureSessions();
+    prunePrintSessions();
+    prunePhotoSessions();
+    pruneAestheticProofSessions();
+    prunePatternSessions();
+    pruneExpiredAuthRateLimits();
+    // Also clear completed single-use temporary sessions safely without touching active login tokens
+    let extraRemoved = 0;
+    for (const [tok, rec] of signatureSessions.entries()) {
+      if (rec.completed) {
+        signatureSessions.delete(tok);
+        extraRemoved += 1;
+      }
+    }
+    for (const [tok, rec] of patternSessions.entries()) {
+      if (rec.completed) {
+        patternSessions.delete(tok);
+        extraRemoved += 1;
+      }
+    }
+    const after = countActiveTempSessions();
+    return Math.max(extraRemoved, before - after);
+  };
+
+  const formatMaintenanceBytes = (bytes: number): string => {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+    if (bytes < 1024) return `${Math.round(bytes)} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  };
+
+  app.get('/api/maintenance/status', requireAuth, (_req, res) => {
+    res.json(db.getMaintenanceStatus(countActiveTempSessions()));
+  });
+
+  app.post('/api/maintenance/clear-cache', requireAuth, (_req, res) => {
+    const clearedTempSessions = clearExpiredServerCaches();
+    db.recordLastMaintenanceAt();
+    const status = db.getMaintenanceStatus(countActiveTempSessions());
+    res.json({
+      ok: true,
+      action: 'clear-cache',
+      summary:
+        clearedTempSessions > 0
+          ? `Cache svuotata senza alcuna perdita di dati (${clearedTempSessions} sessioni temporanee rimosse).`
+          : 'Cache svuotata senza alcuna perdita di dati. Tutte le schede e i clienti sono rimasti intatti.',
+      details: { clearedTempSessions },
+      status,
+    });
+  });
+
+  app.post('/api/maintenance/optimize-db', requireAuth, (_req, res) => {
+    const opt = db.optimizeDatabase();
+    const status = db.getMaintenanceStatus(countActiveTempSessions());
+    res.json({
+      ok: true,
+      action: 'optimize-db',
+      summary:
+        opt.bytesSaved > 0
+          ? `Database SQLite compattato e indicizzato: recuperati ${formatMaintenanceBytes(opt.bytesSaved)} (${formatMaintenanceBytes(opt.bytesBefore)} → ${formatMaintenanceBytes(opt.bytesAfter)}).`
+          : `Database SQLite già compatto (${formatMaintenanceBytes(opt.bytesAfter)}). Indici e file WAL aggiornati.`,
+      details: opt,
+      status,
+    });
+  });
+
+  app.post('/api/maintenance/clean-orphans', requireAuth, async (_req, res) => {
+    const orphanRes = db.cleanOrphanMedia();
+    const expiredAppointments = await pruneExpiredCompletedAppointmentsAndBroadcast();
+    const expiredOrders = await pruneExpiredDeliveredOrdersAndBroadcast();
+    const expiredReminders = await pruneExpiredCompletedRemindersAndBroadcast();
+    const status = db.getMaintenanceStatus(countActiveTempSessions());
+    const totalExpired =
+      expiredAppointments.length + expiredOrders.length + expiredReminders.length;
+
+    const parts: string[] = [];
+    if (orphanRes.removedCount > 0) {
+      parts.push(
+        `${orphanRes.removedCount} allegati orfani rimossi (${formatMaintenanceBytes(orphanRes.freedBytes)} liberati)`
+      );
+    }
+    if (totalExpired > 0) {
+      parts.push(`${totalExpired} elementi già scaduti archiviati`);
+    }
+
+    res.json({
+      ok: true,
+      action: 'clean-orphans',
+      summary:
+        parts.length > 0
+          ? `Pulizia completata: ${parts.join(' · ')}.`
+          : 'Nessun allegato orfano o elemento scaduto trovato: archivio già pulito.',
+      details: {
+        orphanFilesRemoved: orphanRes.removedCount,
+        orphanBytesFreed: orphanRes.freedBytes,
+        expiredAppointmentsRemoved: expiredAppointments.length,
+        expiredOrdersRemoved: expiredOrders.length,
+        expiredRemindersRemoved: expiredReminders.length,
+      },
+      status,
+    });
+  });
+
+  app.post('/api/maintenance/integrity-check', requireAuth, (_req, res) => {
+    const integrity = db.runIntegrityCheck();
+    const status = db.getMaintenanceStatus(countActiveTempSessions());
+    const summary =
+      integrity.databaseOk && integrity.missingMediaCount === 0
+        ? 'Verifica superata: database SQLite integro e tutti gli allegati collegati sono presenti.'
+        : !integrity.databaseOk
+          ? `Attenzione: rilevate anomalie nel database (${integrity.databaseMessages.join('; ')}). Esegui un backup prima di intervenire.`
+          : `Database SQLite integro, ma risultano ${integrity.missingMediaCount} riferimenti ad allegati non trovati su disco.`;
+    res.json({
+      ok: integrity.databaseOk && integrity.missingMediaCount === 0,
+      action: 'integrity-check',
+      summary,
+      details: { integrity },
+      status,
+    });
+  });
+
+  app.post('/api/maintenance/full-health-check', requireAuth, async (_req, res) => {
+    const clearedTempSessions = clearExpiredServerCaches();
+    const orphanRes = db.cleanOrphanMedia();
+    const expiredAppointments = await pruneExpiredCompletedAppointmentsAndBroadcast();
+    const expiredOrders = await pruneExpiredDeliveredOrdersAndBroadcast();
+    const expiredReminders = await pruneExpiredCompletedRemindersAndBroadcast();
+    const opt = db.optimizeDatabase();
+    const integrity = db.runIntegrityCheck();
+    const status = db.getMaintenanceStatus(countActiveTempSessions());
+
+    const totalSavedBytes = opt.bytesSaved + orphanRes.freedBytes;
+    const summaryParts: string[] = [];
+    summaryParts.push(
+      integrity.databaseOk ? 'Database integro' : 'Anomalie rilevate nel database'
+    );
+    if (totalSavedBytes > 0) {
+      summaryParts.push(`${formatMaintenanceBytes(totalSavedBytes)} recuperati`);
+    }
+    if (orphanRes.removedCount > 0) {
+      summaryParts.push(`${orphanRes.removedCount} file orfani rimossi`);
+    }
+    summaryParts.push('cache e indici aggiornati senza perdita di dati');
+
+    res.json({
+      ok: integrity.databaseOk && integrity.missingMediaCount === 0,
+      action: 'full-health-check',
+      summary: `Manutenzione completa terminata: ${summaryParts.join(' · ')}.`,
+      details: {
+        clearedTempSessions,
+        bytesBefore: opt.bytesBefore,
+        bytesAfter: opt.bytesAfter,
+        bytesSaved: opt.bytesSaved,
+        orphanFilesRemoved: orphanRes.removedCount,
+        orphanBytesFreed: orphanRes.freedBytes,
+        expiredAppointmentsRemoved: expiredAppointments.length,
+        expiredOrdersRemoved: expiredOrders.length,
+        expiredRemindersRemoved: expiredReminders.length,
+        integrity,
+      },
+      status,
+    });
+  });
+
   const server = http.createServer(app);
   realtimeHub.attach(server);
 
-  let viteServer: Awaited<ReturnType<typeof createViteServer>> | null = null;
+  let viteServer: { middlewares: express.RequestHandler; close: () => Promise<void> } | null = null;
 
-  if (process.env.NODE_ENV !== 'production') {
+  const shouldOpenBrowser = process.argv.includes('--open');
+
+  // Return clean JSON 404 for unknown /api/* routes instead of HTML fallback
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Endpoint API non trovato.' });
+  });
+
+  if (!isProd) {
     const disableHmr = process.env.DISABLE_HMR === 'true';
-    viteServer = await createViteServer({
+    const viteModule = 'vite';
+    const { createServer: createViteServer } = await import(/* @vite-ignore */ viteModule);
+    const createdVite = await createViteServer({
       server: {
         middlewareMode: true,
         hmr: disableHmr ? false : { server },
@@ -2440,45 +4709,157 @@ async function startServer() {
       },
       appType: 'spa',
     });
-    app.use(viteServer.middlewares);
+    viteServer = createdVite;
+    app.use(createdVite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
+    const distDir = process.env.STATIC_DIST_DIR
+      ? path.resolve(process.env.STATIC_DIST_DIR)
+      : path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
         res.sendFile(indexFile);
       } else {
-        res.status(404).send('Build not found');
+        res.status(404).send('Build non trovata: esegui "npm run build" o AGGIORNA-E-AVVIA.bat');
       }
     });
   }
 
+  // Global Express JSON error handler (catches invalid JSON, oversized payloads, and unexpected async errors)
+  app.use(
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      const errObj = err as {
+        status?: number;
+        statusCode?: number;
+        type?: string;
+        message?: string;
+      };
+      if (errObj?.type === 'entity.too.large') {
+        res.status(413).json({
+          error: 'Richiesta troppo grande. Riduci la dimensione dei file allegati.',
+        });
+        return;
+      }
+      if (errObj?.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+        res.status(400).json({ error: 'Formato JSON della richiesta non valido.' });
+        return;
+      }
+      const status =
+        typeof errObj?.status === 'number' && errObj.status >= 400 && errObj.status < 600
+          ? errObj.status
+          : typeof errObj?.statusCode === 'number' &&
+              errObj.statusCode >= 400 &&
+              errObj.statusCode < 600
+            ? errObj.statusCode
+            : 500;
+      console.error(`[API Error] ${req.method} ${req.originalUrl}:`, err);
+      res.status(status).json({
+        error:
+          status >= 500
+            ? 'Errore interno del server. Riprova tra qualche istante.'
+            : errObj?.message || 'Richiesta non valida.',
+      });
+    }
+  );
+
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`RiparaDesk server in ascolto su http://0.0.0.0:${PORT}`);
-    void db.runScheduledBackupIfDue('startup');
-    void pruneExpiredCompletedAppointmentsAndBroadcast();
-    void pruneExpiredDeliveredOrdersAndBroadcast();
-    const periodicBackupTimer = setInterval(() => {
-      void db.runScheduledBackupIfDue('scheduled');
-      void pruneExpiredCompletedAppointmentsAndBroadcast();
-      void pruneExpiredDeliveredOrdersAndBroadcast();
+    const lanIps = extractLanIpv4Addresses(os.networkInterfaces());
+    console.log(formatLanStartupBanner(PORT, lanIps, isProd));
+    if (typeof process.send === 'function') {
+      process.send({ type: 'server-ready', port: PORT });
+    }
+    if (shouldOpenBrowser) {
+      const targetHost = lanIps[0] || 'localhost';
+      openUrlInDefaultBrowser(`http://${targetHost}:${PORT}`);
+    }
+    const runBackgroundTask = (label: string, fn: () => unknown) => {
+      Promise.resolve()
+        .then(fn)
+        .catch((err) => {
+          console.error(`[BackgroundTask] ${label}:`, err);
+        });
+    };
+
+    runBackgroundTask('pruneOldBackupsInFolder', () => db.pruneOldBackupsInFolder());
+    runBackgroundTask('startupBackup', async () => {
+      const created = await db.runScheduledBackupIfDue('startup');
+      if (created) {
+        realtimeHub.broadcast({ type: 'settings:updated', settings: db.getData().settings });
+      }
+    });
+    runBackgroundTask('pruneAppointments', () => pruneExpiredCompletedAppointmentsAndBroadcast());
+    runBackgroundTask('pruneDeliveredOrders', () => pruneExpiredDeliveredOrdersAndBroadcast());
+    runBackgroundTask('pruneReminders', () => pruneExpiredCompletedRemindersAndBroadcast());
+
+    // Daily SQLite backup runs strictly on first app launch (server boot or first /api/bootstrap of the day).
+    // Periodic timer handles only rate-limit and expiration cleanups.
+    const periodicMaintenanceTimer = setInterval(() => {
+      pruneExpiredAuthRateLimits();
+      runBackgroundTask('pruneAppointments', () => pruneExpiredCompletedAppointmentsAndBroadcast());
+      runBackgroundTask('pruneDeliveredOrders', () => pruneExpiredDeliveredOrdersAndBroadcast());
     }, 15 * 60 * 1000);
-    periodicBackupTimer.unref();
+    periodicMaintenanceTimer.unref();
+
+    const reminderCleanupTimer = setInterval(() => {
+      runBackgroundTask('pruneReminders', () => pruneExpiredCompletedRemindersAndBroadcast());
+    }, 60 * 1000);
+    reminderCleanupTimer.unref();
   });
 
   const shutdown = () => {
+    void remoteTunnelManager.close();
     server.close(() => {
+      db.close();
       if (viteServer) {
         void viteServer.close().finally(() => process.exit(0));
       } else {
         process.exit(0);
       }
     });
-    setTimeout(() => process.exit(0), 2000).unref();
+    setTimeout(() => {
+      db.close();
+      process.exit(0);
+    }, 2000).unref();
   };
   process.once('SIGTERM', shutdown);
   process.once('SIGINT', shutdown);
+}
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[Process] Unhandled promise rejection intercettata:', reason);
+});
+
+if (process.argv.includes('--reset-admin')) {
+  const removed = db.resetAllOperators();
+  db.close();
+  console.log('');
+  console.log('====================================================================');
+  console.log('  RiparaSoft - Reset credenziali amministratore completato');
+  console.log('====================================================================');
+  console.log(`  Operatori locali rimossi: ${removed}`);
+  console.log('  Tutti i dati (riparazioni, clienti, ricambi, appuntamenti) sono intatti.');
+  if ((process.env.SHOP_ADMIN_PASSCODE || '').trim().length > 0) {
+    console.log(
+      '  NOTA: Nel file .env e presente SHOP_ADMIN_PASSCODE, che ha priorita sulla configurazione iniziale.'
+    );
+  } else {
+    console.log(
+      '  Al prossimo avvio di RiparaSoft potrai impostare il nuovo username e password amministratore.'
+    );
+  }
+  console.log('====================================================================');
+  console.log('');
+  process.exit(0);
 }
 
 startServer().catch((err) => {

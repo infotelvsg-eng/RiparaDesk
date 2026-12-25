@@ -30,31 +30,31 @@ export function TicketBarcodeField({ ticketNumber }: TicketBarcodeFieldProps) {
         aria-label={`Codice a barre numero riparazione ${barcodeValue || 'non disponibile'}`}
         data-testid="rep-ticket-barcode"
         data-barcode-value={barcodeValue}
-        className="relative mt-1.5 flex h-[48px] w-full cursor-not-allowed items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 pl-2.5 pr-9"
+        className="relative mt-1.5 flex min-h-[82px] w-full cursor-not-allowed items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 py-2 pl-3 pr-10"
       >
         {encoded.bars.length > 0 ? (
-          <div className="flex h-[38px] w-full flex-col items-center justify-center rounded bg-white px-1.5 py-0.5 ring-1 ring-slate-200/80 dark:ring-slate-600/60">
+          <div className="flex w-full max-w-[440px] flex-col items-center justify-center rounded bg-white px-3 py-1.5 ring-1 ring-slate-200/80 dark:ring-slate-600/60">
             <svg
               role="img"
               aria-label={`Barcode Code 128 per ${barcodeValue}`}
-              viewBox={`0 0 ${encoded.totalModules} 26`}
+              viewBox={`0 0 ${encoded.totalModules} 46`}
               preserveAspectRatio="none"
               shapeRendering="crispEdges"
-              className="h-[24px] w-full max-w-[210px]"
+              className="h-[46px] w-full"
             >
-              <rect x="0" y="0" width={encoded.totalModules} height="26" fill="#FFFFFF" />
+              <rect x="0" y="0" width={encoded.totalModules} height="46" fill="#FFFFFF" />
               {encoded.bars.map((bar, index) => (
                 <rect
                   key={`${bar.x}-${index}`}
                   x={bar.x}
                   y="0"
                   width={bar.width}
-                  height="26"
+                  height="46"
                   fill="#000000"
                 />
               ))}
             </svg>
-            <span className="mt-0.5 select-all font-mono text-[10px] font-bold leading-none tracking-[0.14em] text-slate-900">
+            <span className="mt-1 select-all font-mono text-xs font-bold leading-none tracking-[0.16em] text-black">
               {barcodeValue}
             </span>
           </div>

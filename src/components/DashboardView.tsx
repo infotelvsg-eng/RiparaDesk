@@ -1,25 +1,53 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
+  BellRing,
   CalendarDays,
   Clock,
-  FileSpreadsheet,
+  ExternalLink,
+  Heart,
+  HeartHandshake,
   PackageOpen,
-  Search,
+  PlusCircle,
+  Repeat,
   ShoppingBag,
+  Smartphone,
+  Smile,
+  Sparkles,
   Wrench,
-  X,
+  Zap,
 } from 'lucide-react';
-import { filterAndSortRepairs } from '../../shared/logic';
-import type { RepairTicket, StatusConfig } from '../../shared/types';
+import {
+  formatAcceptanceDateTime,
+  formatEuro,
+  getDailyTeamQuote,
+  getRepairListAmounts,
+  isAccessoryOrder,
+  type DailyTeamQuoteTheme,
+  type UniversalSearchResult,
+} from '../../shared/logic';
+import type {
+  Appointment,
+  Customer,
+  CustomerFieldConfig,
+  Reminder,
+  RepairTicket,
+  SparePart,
+  StatusConfig,
+} from '../../shared/types';
+import { GlobalSearchBar } from './GlobalSearchBar';
 
 export type DashboardTargetSection =
   | 'riparazioni'
   | 'preventivi'
   | 'appuntamenti'
+  | 'promemoria'
   | 'ordini'
   | 'ordini_laboratorio'
-  | 'ordini_banco';
+  | 'ordini_banco'
+  | 'usato'
+  | 'usato_valutazione'
+  | 'usato_acquisto';
 
 interface DashboardViewProps {
   shopName: string;
@@ -30,11 +58,22 @@ interface DashboardViewProps {
     accessoriesToOrder: number;
     totalOrdersToPlace: number;
     upcomingAppointments: number;
+    pendingReminders: number;
+    usedPurchases: number;
   };
+  usedValuationLinksCount?: number;
   repairs: RepairTicket[];
+  customers: Customer[];
+  spares: SparePart[];
+  appointments: Appointment[];
+  reminders: Reminder[];
   statuses: StatusConfig[];
+  customerFields?: CustomerFieldConfig[];
   onNavigate: (section: DashboardTargetSection) => void;
   onOpenRepair: (repairId: string) => void;
+  onStartNewAcceptance: () => void;
+  onStartQuickRepair: () => void;
+  onSelectSearchResult: (result: UniversalSearchResult) => void;
   onSearchRepairsInList: (query: string) => void;
 }
 
@@ -58,20 +97,33 @@ function formatItalianLiveTime(date: Date): string {
   }).format(date);
 }
 
+function formatShortIsoDate(iso?: string): string {
+  if (!iso) return '—';
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
+  if (!m) return iso;
+  return `${m[3]}/${m[2]}`;
+}
+
 export function DashboardView({
   shopName,
   operatorName,
   counts,
+  usedValuationLinksCount = 3,
   repairs,
+  customers,
+  spares,
+  appointments,
+  reminders,
   statuses,
+  customerFields,
   onNavigate,
   onOpenRepair,
+  onStartNewAcceptance,
+  onStartQuickRepair,
+  onSelectSearchResult,
   onSearchRepairsInList,
 }: DashboardViewProps) {
   const [now, setNow] = useState<Date>(() => new Date());
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchFocused, setSearchFocused] = useState(false);
-  const searchBoxRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -80,425 +132,527 @@ export function DashboardView({
     return () => window.clearInterval(timer);
   }, []);
 
-  useEffect(() => {
-    const handlePointerDownOutside = (event: MouseEvent) => {
-      if (searchBoxRef.current && !searchBoxRef.current.contains(event.target as Node)) {
-        setSearchFocused(false);
-      }
-    };
-    document.addEventListener('mousedown', handlePointerDownOutside);
-    return () => document.removeEventListener('mousedown', handlePointerDownOutside);
-  }, []);
-
   const liveDateLabel = useMemo(() => formatItalianLiveDate(now), [now]);
   const liveTimeLabel = useMemo(() => formatItalianLiveTime(now), [now]);
+  const dailyQuote = useMemo(() => getDailyTeamQuote(now), [liveDateLabel]);
 
-  const statusMap = useMemo(() => {
-    const map = new Map<string, StatusConfig>();
-    for (const st of statuses) {
-      map.set(st.id, st);
-    }
-    return map;
-  }, [statuses]);
-
-  const quickSearchMatches = useMemo(() => {
-    if (!searchQuery.trim()) return [];
-    return filterAndSortRepairs(repairs, {
-      query: searchQuery,
-      statusFilter: 'all',
-      sortOrder: 'newest',
-    });
-  }, [repairs, searchQuery]);
-
-  const showDropdown = searchFocused && searchQuery.trim().length > 0;
-
-  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Escape') {
-      setSearchFocused(false);
-      return;
-    }
-    if (e.key === 'Enter' && searchQuery.trim()) {
-      e.preventDefault();
-      if (quickSearchMatches.length === 1) {
-        onOpenRepair(quickSearchMatches[0].id);
-      } else {
-        onSearchRepairsInList(searchQuery.trim());
-      }
-    }
+  const quoteThemeMeta: Record<
+    DailyTeamQuoteTheme,
+    { Icon: typeof Sparkles; accentClass: string }
+  > = {
+    Simpatico: {
+      Icon: Smile,
+      accentClass: 'text-amber-600 dark:text-amber-400',
+    },
+    Motivazionale: {
+      Icon: Sparkles,
+      accentClass: 'text-[var(--app-accent)]',
+    },
+    Empatico: {
+      Icon: HeartHandshake,
+      accentClass: 'text-emerald-600 dark:text-emerald-400',
+    },
+    Emotivo: {
+      Icon: Heart,
+      accentClass: 'text-rose-500 dark:text-rose-400',
+    },
   };
+  const QuoteThemeIcon = quoteThemeMeta[dailyQuote.theme].Icon;
+  const quoteThemeAccentClass = quoteThemeMeta[dailyQuote.theme].accentClass;
 
-  const buttons: {
+  const statusMap = useMemo(
+    () => new Map(statuses.map((s) => [s.id, s])),
+    [statuses]
+  );
+
+  const suggestedActiveRepairs = useMemo(() => {
+    return [...repairs]
+      .filter((r) => r.statusId !== 'consegnato')
+      .sort((a, b) => {
+        const cmp = (a.createdAt || '').localeCompare(b.createdAt || '');
+        if (cmp !== 0) return cmp;
+        return (a.ticketNumber || '').localeCompare(b.ticketNumber || '');
+      })
+      .slice(0, 12);
+  }, [repairs]);
+
+  const pendingOrders = useMemo(() => {
+    return [...spares]
+      .filter((s) => s.status === 'da_ordinare')
+      .sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''))
+      .slice(0, 6);
+  }, [spares]);
+
+  const activeAppointments = useMemo(() => {
+    return [...appointments]
+      .filter((a) => a.status !== 'annullato' && a.status !== 'completato')
+      .sort((a, b) => `${a.date} ${a.timeSlot}`.localeCompare(`${b.date} ${b.timeSlot}`))
+      .slice(0, 5);
+  }, [appointments]);
+
+  const activeReminders = useMemo(() => {
+    return [...reminders]
+      .filter((r) => r.status !== 'completato')
+      .sort((a, b) => (a.date || '9999').localeCompare(b.date || '9999'))
+      .slice(0, 5);
+  }, [reminders]);
+
+  const kpiItems: Array<{
     id: DashboardTargetSection;
     label: string;
-    description: string;
-    metricText: string;
-    highlightMetricFlash?: boolean;
-    actionLabel: string;
-    icon: typeof Wrench;
-    cardClass: string;
-    iconBadgeClass: string;
-    titleClass: string;
-    footerBorderClass: string;
-    metricClass: string;
-    actionClass: string;
-    onClick: () => void;
-  }[] = [
+    value: number;
+    accentText: string;
+    flash?: boolean;
+  }> = [
     {
       id: 'riparazioni',
-      label: 'Riparazioni',
-      description: 'Accettazione dispositivi, schede intervento, stati e rubrica clienti.',
-      metricText: `${counts.activeRepairs} ${counts.activeRepairs === 1 ? 'scheda attiva' : 'schede attive'}`,
-      actionLabel: 'Apri',
-      icon: Wrench,
-      cardClass:
-        'border-blue-200 dark:border-blue-800/70 bg-blue-50/80 dark:bg-blue-950/35 hover:bg-blue-100/70 dark:hover:bg-blue-950/55 hover:border-blue-500 focus-visible:ring-blue-600',
-      iconBadgeClass:
-        'border border-blue-200/90 dark:border-blue-700/70 bg-white/95 dark:bg-blue-950/80 text-blue-600 dark:text-blue-400 shadow-xs',
-      titleClass: 'text-blue-950 dark:text-blue-100',
-      footerBorderClass: 'border-blue-200/70 dark:border-blue-800/60',
-      metricClass: 'text-blue-700/80 dark:text-blue-300/80',
-      actionClass: 'text-blue-700 dark:text-blue-300',
-      onClick: () => onNavigate('riparazioni'),
-    },
-    {
-      id: 'preventivi',
-      label: 'Preventivi',
-      description: 'Listino ricambi, disponibilità magazzino, ordini e preventivazione.',
-      metricText: `${counts.sparesToOrder} ${counts.sparesToOrder === 1 ? 'ricambio da ordinare' : 'ricambi da ordinare'}`,
-      highlightMetricFlash: counts.sparesToOrder > 0,
-      actionLabel: 'Apri',
-      icon: FileSpreadsheet,
-      cardClass:
-        'border-amber-200 dark:border-amber-800/70 bg-amber-50/85 dark:bg-amber-950/35 hover:bg-amber-100/70 dark:hover:bg-amber-950/55 hover:border-amber-500 focus-visible:ring-amber-600',
-      iconBadgeClass:
-        'border border-amber-200/90 dark:border-amber-700/70 bg-white/95 dark:bg-amber-950/80 text-amber-600 dark:text-amber-400 shadow-xs',
-      titleClass: 'text-amber-950 dark:text-amber-100',
-      footerBorderClass: 'border-amber-200/70 dark:border-amber-800/60',
-      metricClass: 'text-amber-800/80 dark:text-amber-300/80',
-      actionClass: 'text-amber-700 dark:text-amber-300',
-      onClick: () => onNavigate('preventivi'),
+      label: 'Riparazioni attive',
+      value: counts.activeRepairs,
+      accentText: 'text-blue-600 dark:text-blue-400',
     },
     {
       id: 'ordini',
-      label: 'Ordini ricambi e accessori',
-      description: 'Ordini dei ricambi mancanti o utili alla riparazione e accessori ordinati al banco.',
-      metricText: `${counts.totalOrdersToPlace} ${counts.totalOrdersToPlace === 1 ? 'ordine da effettuare' : 'ordini da effettuare'}`,
-      highlightMetricFlash: counts.totalOrdersToPlace > 0,
-      actionLabel: 'Apri',
-      icon: PackageOpen,
-      cardClass: '',
-      iconBadgeClass: '',
-      titleClass: '',
-      footerBorderClass: '',
-      metricClass: '',
-      actionClass: '',
-      onClick: () => onNavigate('ordini'),
+      label: 'Ordini',
+      value: counts.totalOrdersToPlace,
+      accentText: 'text-violet-600 dark:text-violet-400',
+      flash: counts.totalOrdersToPlace > 0,
     },
     {
       id: 'appuntamenti',
       label: 'Appuntamenti',
-      description: 'Calendario prenotazioni clienti, fasce orarie e Google Calendar.',
-      metricText: `${counts.upcomingAppointments} ${counts.upcomingAppointments === 1 ? 'appuntamento attivo' : 'appuntamenti attivi'}`,
-      actionLabel: 'Apri',
-      icon: CalendarDays,
-      cardClass:
-        'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/80 dark:bg-emerald-950/35 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/55 hover:border-emerald-500 focus-visible:ring-emerald-600',
-      iconBadgeClass:
-        'border border-emerald-200/90 dark:border-emerald-700/70 bg-white/95 dark:bg-emerald-950/80 text-emerald-600 dark:text-emerald-400 shadow-xs',
-      titleClass: 'text-emerald-950 dark:text-emerald-100',
-      footerBorderClass: 'border-emerald-200/70 dark:border-emerald-800/60',
-      metricClass: 'text-emerald-800/80 dark:text-emerald-300/80',
-      actionClass: 'text-emerald-700 dark:text-emerald-300',
-      onClick: () => onNavigate('appuntamenti'),
-    },
-  ];
-
-  const splitOrderCards = [
-    {
-      id: 'ordini_laboratorio' as const,
-      testId: 'dashboard-card-ordini-laboratorio',
-      label: 'Ordini ricambi laboratorio',
-      metricText: `${counts.sparesToOrder} ${counts.sparesToOrder === 1 ? 'ricambio da ordinare' : 'ricambi da ordinare'}`,
-      highlightMetricFlash: counts.sparesToOrder > 0,
-      icon: PackageOpen,
-      cardClass:
-        'border-violet-200 dark:border-violet-800/70 bg-violet-50/80 dark:bg-violet-950/35 hover:bg-violet-100/70 dark:hover:bg-violet-950/55 hover:border-violet-500 focus-visible:ring-violet-600',
-      iconBadgeClass:
-        'border border-violet-200/90 dark:border-violet-700/70 bg-white/95 dark:bg-violet-950/80 text-violet-600 dark:text-violet-400 shadow-xs',
-      titleClass: 'text-violet-950 dark:text-violet-100',
-      footerBorderClass: 'border-violet-200/70 dark:border-violet-800/60',
-      metricClass: 'text-violet-800/80 dark:text-violet-300/80',
-      actionClass: 'text-violet-700 dark:text-violet-300',
-      onClick: () => onNavigate('ordini_laboratorio'),
+      value: counts.upcomingAppointments,
+      accentText: 'text-emerald-600 dark:text-emerald-400',
     },
     {
-      id: 'ordini_banco' as const,
-      testId: 'dashboard-card-ordini-banco',
-      label: 'Ordini ricambi/accessori al banco',
-      metricText: `${counts.accessoriesToOrder} ${counts.accessoriesToOrder === 1 ? 'ordine da effettuare' : 'ordini da effettuare'}`,
-      highlightMetricFlash: counts.accessoriesToOrder > 0,
-      icon: ShoppingBag,
-      cardClass:
-        'border-fuchsia-200 dark:border-fuchsia-800/70 bg-fuchsia-50/80 dark:bg-fuchsia-950/35 hover:bg-fuchsia-100/70 dark:hover:bg-fuchsia-950/55 hover:border-fuchsia-500 focus-visible:ring-fuchsia-600',
-      iconBadgeClass:
-        'border border-fuchsia-200/90 dark:border-fuchsia-700/70 bg-white/95 dark:bg-fuchsia-950/80 text-fuchsia-600 dark:text-fuchsia-400 shadow-xs',
-      titleClass: 'text-fuchsia-950 dark:text-fuchsia-100',
-      footerBorderClass: 'border-fuchsia-200/70 dark:border-fuchsia-800/60',
-      metricClass: 'text-fuchsia-800/80 dark:text-fuchsia-300/80',
-      actionClass: 'text-fuchsia-700 dark:text-fuchsia-300',
-      onClick: () => onNavigate('ordini_banco'),
+      id: 'promemoria',
+      label: 'Promemoria',
+      value: counts.pendingReminders,
+      accentText: 'text-cyan-600 dark:text-cyan-400',
+      flash: counts.pendingReminders > 0,
     },
   ];
 
   return (
-    <div className="flex min-h-[calc(100vh-8.5rem)] w-full flex-col justify-center py-4 sm:py-6">
-      <div className="mb-8 flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
-        <div className="min-w-0">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            {shopName} · Operatore {operatorName}
+    <div data-testid="dashboard-overview" className="w-full space-y-3">
+      {/* Compact Header Strip with Live Date/Time + Daily Team Quote */}
+      <div className="flex flex-col gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-2.5 lg:flex-row lg:items-center lg:justify-between lg:gap-4">
+        <div className="min-w-0 shrink-0">
+          <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+            {shopName} · {operatorName} · {customers.length} clienti in rubrica
           </p>
           <h1
             id="dashboard-live-datetime"
             data-testid="dashboard-live-datetime"
             aria-live="off"
-            className="mt-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 sm:text-3xl"
+            className="mt-0.5 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 sm:text-xl"
           >
             <span>{liveDateLabel}</span>
-            <span className="inline-flex items-center gap-1.5 font-mono text-xl font-bold tabular-nums text-[var(--app-accent)] sm:text-2xl">
-              <Clock className="h-5 w-5 shrink-0 opacity-85" aria-hidden="true" />
+            <span className="inline-flex items-center gap-1 font-mono text-base font-bold tabular-nums text-[var(--app-accent)] sm:text-lg">
+              <Clock className="h-4 w-4 shrink-0 opacity-85" aria-hidden="true" />
               <span>{liveTimeLabel}</span>
             </span>
           </h1>
-          <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-            Seleziona un’area operativa o cerca rapidamente una riparazione.
-          </p>
         </div>
 
-        {/* Box ricerca rapida riparazione (stesse regole del box Cerca nella Lista Riparazioni) */}
         <div
-          ref={searchBoxRef}
-          className="relative w-full md:w-[400px] lg:w-[480px] xl:w-[540px] shrink-0"
+          data-testid="dashboard-daily-quote"
+          data-quote-theme={dailyQuote.theme}
+          data-quote-date={dailyQuote.dateKey}
+          className="flex min-w-0 flex-1 items-start gap-2.5 rounded-r-lg border-l-2 border-[var(--app-accent)] bg-slate-50/85 dark:bg-slate-800/55 px-3.5 py-2 lg:max-w-[58%]"
         >
-          <div className="relative flex items-center">
-            <Search
-              className="pointer-events-none absolute left-3.5 h-4 w-4 text-slate-400 dark:text-slate-500"
-              aria-hidden="true"
-            />
-            <input
-              id="dashboard-repair-search"
-              data-testid="dashboard-repair-search"
-              type="text"
-              role="searchbox"
-              autoComplete="off"
-              aria-label="Cerca scheda riparazione per cliente, telefono, numero scheda, barcode, dispositivo o IMEI"
-              value={searchQuery}
-              onFocus={() => setSearchFocused(true)}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                setSearchFocused(true);
-              }}
-              onKeyDown={handleSearchKeyDown}
-              placeholder="Cerca riparazione: cliente, tel, scheda, barcode, IMEI..."
-              className="h-11 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 pl-10 pr-9 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 shadow-xs focus:border-[var(--app-accent)] focus:outline-none focus:ring-2 focus:ring-[var(--app-accent)]/20"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                aria-label="Cancella ricerca rapida"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            )}
+          <QuoteThemeIcon
+            className={`mt-0.5 h-4 w-4 shrink-0 ${quoteThemeAccentClass}`}
+            aria-hidden="true"
+          />
+          <div className="min-w-0">
+            <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+              Frase del giorno · <span className={quoteThemeAccentClass}>{dailyQuote.theme}</span>
+            </p>
+            <p className="mt-0.5 text-xs font-medium italic leading-snug text-slate-700 dark:text-slate-200 sm:text-[13px]">
+              «{dailyQuote.text}»
+            </p>
           </div>
-
-          {showDropdown && (
-            <div
-              role="listbox"
-              aria-label="Risultati ricerca rapida riparazioni"
-              data-testid="dashboard-search-results"
-              className="absolute left-0 right-0 top-full z-30 mt-2 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl"
-            >
-              {quickSearchMatches.length === 0 ? (
-                <div className="px-4 py-4 text-center text-xs text-slate-500 dark:text-slate-400">
-                  Nessuna riparazione trovata per «{searchQuery.trim()}».
-                </div>
-              ) : (
-                <>
-                  <div className="max-h-72 divide-y divide-slate-100 dark:divide-slate-800 overflow-y-auto">
-                    {quickSearchMatches.slice(0, 6).map((repair) => {
-                      const status = statusMap.get(repair.statusId);
-                      const customerName =
-                        `${repair.customerLastName} ${repair.customerFirstName}`.trim() ||
-                        'Cliente non indicato';
-                      const deviceLabel =
-                        `${repair.brand} ${repair.model}`.trim() || 'Dispositivo non indicato';
-
-                      return (
-                        <button
-                          key={repair.id}
-                          type="button"
-                          role="option"
-                          aria-selected={false}
-                          onClick={() => onOpenRepair(repair.id)}
-                          className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/80"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
-                              <span className="font-mono text-xs font-bold tabular-nums text-[var(--app-accent)]">
-                                {repair.ticketNumber}
-                              </span>
-                              <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
-                                {customerName}
-                              </span>
-                            </div>
-                            <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
-                              {deviceLabel}
-                              {repair.customerPhone ? ` · ${repair.customerPhone}` : ''}
-                              {repair.reportedIssue ? ` · ${repair.reportedIssue}` : ''}
-                            </p>
-                          </div>
-                          {status && (
-                            <span
-                              className="shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap"
-                              style={{
-                                backgroundColor: `${status.color}18`,
-                                color: status.color,
-                              }}
-                            >
-                              {status.label}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  <div className="border-t border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/50 px-3.5 py-2">
-                    <button
-                      type="button"
-                      onClick={() => onSearchRepairsInList(searchQuery.trim())}
-                      className="flex w-full items-center justify-between text-xs font-semibold text-[var(--app-accent)] hover:underline"
-                    >
-                      <span>
-                        Apri in Lista riparazioni ({quickSearchMatches.length}{' '}
-                        {quickSearchMatches.length === 1 ? 'risultato' : 'risultati'})
-                      </span>
-                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
-          )}
         </div>
       </div>
 
+      {/* Compact single-row KPI strip (hairline separated, zero pill clutter) */}
       <div
-        className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-4"
-        role="group"
-        aria-label="Menu rapido dashboard"
+        data-testid="dashboard-kpi-strip"
+        className="grid grid-cols-2 divide-y divide-slate-200 dark:divide-slate-800 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 sm:grid-cols-4 sm:divide-x sm:divide-y-0"
       >
-        {buttons.map((item) => {
-          if (item.id === 'ordini') {
-            return (
-              <div
-                key="ordini-split"
-                className="flex min-h-[216px] flex-col gap-3"
-              >
-                {splitOrderCards.map((sub) => {
-                  const SubIcon = sub.icon;
-                  return (
-                    <button
-                      key={sub.id}
-                      type="button"
-                      data-testid={sub.testId}
-                      onClick={sub.onClick}
-                      className={`group flex flex-1 flex-col justify-between rounded-xl border p-4 text-left transition-all duration-150 hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-950 ${sub.cardClass}`}
-                    >
-                      <div className="flex items-center gap-3">
-                        <span
-                          className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${sub.iconBadgeClass}`}
-                        >
-                          <SubIcon className="h-5 w-5 stroke-[2.2]" aria-hidden="true" />
-                        </span>
-                        <h2 className={`text-base font-bold leading-snug tracking-tight ${sub.titleClass}`}>
-                          {sub.label}
-                        </h2>
-                      </div>
+        {kpiItems.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => onNavigate(item.id)}
+            className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60"
+          >
+            <span className="truncate text-xs font-medium text-slate-600 dark:text-slate-400">
+              {item.label}
+            </span>
+            <span
+              className={`font-mono text-lg font-bold tabular-nums leading-none ${
+                item.flash ? 'spares-alert-flash' : item.accentText
+              }`}
+            >
+              {item.value}
+            </span>
+          </button>
+        ))}
+      </div>
 
-                      <div
-                        className={`mt-3 flex items-center justify-between gap-2 border-t pt-2.5 text-xs font-semibold ${sub.footerBorderClass}`}
+      {/* High-Density 2-Column Live Operational Data */}
+      <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">
+        {/* Left: Active Repairs Table */}
+        <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 xl:col-span-8">
+          <div className="flex flex-wrap items-center gap-2.5 border-b border-slate-200 dark:border-slate-800 px-3.5 py-2.5">
+            <div className="flex items-center gap-2 shrink-0">
+              <Wrench className="h-4 w-4 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                Riparazioni suggerite
+              </h2>
+              <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                · {counts.activeRepairs}
+              </span>
+            </div>
+            <div
+              data-testid="dashboard-repairs-header-actions"
+              className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5"
+            >
+              <div className="min-w-[160px] flex-1 basis-[180px]">
+                <GlobalSearchBar
+                  repairs={repairs}
+                  customers={customers}
+                  spares={spares}
+                  appointments={appointments}
+                  reminders={reminders}
+                  statuses={statuses}
+                  customerFields={customerFields}
+                  onSelectSearchResult={onSelectSearchResult}
+                  onSearchRepairsInList={onSearchRepairsInList}
+                  dropdownPlacement="bottom-left"
+                  placeholder="Cerca ovunque..."
+                  inputId="dashboard-inline-global-search"
+                  compact
+                />
+              </div>
+              <button
+                type="button"
+                data-testid="dashboard-repairs-new-acceptance-btn"
+                onClick={onStartNewAcceptance}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 dark:border-amber-700/80 bg-amber-50/80 dark:bg-amber-950/40 px-2.5 text-xs font-semibold text-amber-800 dark:text-amber-200 transition-colors hover:bg-amber-100/80 dark:hover:bg-amber-950/70 whitespace-nowrap"
+              >
+                <PlusCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Riparazione completa</span>
+              </button>
+              <button
+                type="button"
+                data-testid="dashboard-quick-repair-btn"
+                onClick={onStartQuickRepair}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 dark:border-amber-700/80 bg-amber-50/80 dark:bg-amber-950/40 px-2.5 text-xs font-semibold text-amber-800 dark:text-amber-200 transition-colors hover:bg-amber-100/80 dark:hover:bg-amber-950/70 whitespace-nowrap"
+              >
+                <Zap className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Riparazione veloce</span>
+              </button>
+            </div>
+          </div>
+
+          {suggestedActiveRepairs.length === 0 ? (
+            <div className="px-4 py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+              Nessuna riparazione attiva al momento. Clicca «Riparazione completa» per registrare la prima scheda.
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-b-xl">
+              <table
+                data-testid="dashboard-recent-repairs-table"
+                className="w-full table-fixed border-collapse text-left text-xs"
+              >
+                <colgroup>
+                  <col className="w-[15%]" />
+                  <col className="w-[17%]" />
+                  <col className="w-[19%]" />
+                  <col className="w-[24%]" />
+                  <col className="w-[13%]" />
+                  <col className="w-[12%]" />
+                </colgroup>
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/50 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    <th className="px-2.5 py-2 whitespace-nowrap">Scheda</th>
+                    <th className="px-2.5 py-2 whitespace-nowrap">Cliente</th>
+                    <th className="px-2.5 py-2 whitespace-nowrap">Dispositivo</th>
+                    <th className="px-2.5 py-2">Difetto</th>
+                    <th className="px-2.5 py-2 whitespace-nowrap">Stato</th>
+                    <th className="px-2.5 py-2 text-right whitespace-nowrap">Preventivo</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                  {suggestedActiveRepairs.map((ticket) => {
+                    const status = statusMap.get(ticket.statusId);
+                    const customerName = `${ticket.customerLastName} ${ticket.customerFirstName}`.trim() || '—';
+                    const deviceLabel = `${ticket.brand} ${ticket.model}`.trim() || ticket.deviceType || '—';
+                    const { quoteAmount } = getRepairListAmounts(ticket);
+                    return (
+                      <tr
+                        key={ticket.id}
+                        onClick={() => onOpenRepair(ticket.id)}
+                        className="cursor-pointer transition-colors hover:bg-blue-50/50 dark:hover:bg-blue-950/25"
                       >
-                        <span
-                          data-dashboard-metric={sub.id}
-                          className={`truncate font-mono tabular-nums ${
-                            sub.highlightMetricFlash ? 'spares-alert-flash font-bold' : sub.metricClass
-                          }`}
-                        >
-                          {sub.metricText}
+                        <td className="px-2.5 py-2 whitespace-nowrap">
+                          <div className="truncate font-mono text-xs font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                            {ticket.ticketNumber}
+                          </div>
+                          <div className="font-mono text-[10px] tabular-nums text-slate-400 dark:text-slate-500">
+                            {formatAcceptanceDateTime(ticket.createdAt).split(',')[0]}
+                          </div>
+                        </td>
+                        <td className="truncate px-2.5 py-2 font-semibold text-slate-800 dark:text-slate-100">
+                          {customerName}
+                        </td>
+                        <td className="truncate px-2.5 py-2 text-slate-700 dark:text-slate-300">
+                          {deviceLabel}
+                        </td>
+                        <td className="truncate px-2.5 py-2 text-slate-600 dark:text-slate-400">
+                          {ticket.reportedIssue || '—'}
+                        </td>
+                        <td className="truncate px-2.5 py-2 whitespace-nowrap">
+                          <span
+                            className="inline-flex items-center text-[11px] font-semibold"
+                            style={{ color: status?.color || '#2563eb' }}
+                          >
+                            {status?.label || ticket.statusId}
+                          </span>
+                        </td>
+                        <td className="px-2.5 py-2 text-right font-mono font-semibold tabular-nums text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                          {quoteAmount !== null && quoteAmount > 0 ? formatEuro(quoteAmount) : '—'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        {/* Right: Usato + Pending Orders + Appointments & Reminders */}
+        <div className="space-y-3 xl:col-span-4">
+          {/* Usato */}
+          <section
+            data-testid="dashboard-card-usato"
+            className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 px-3.5 py-2.5">
+              <button
+                type="button"
+                onClick={() => onNavigate('usato')}
+                className="flex items-center gap-2 text-left group cursor-pointer"
+              >
+                <Repeat className="h-4 w-4 text-teal-600 dark:text-teal-400" aria-hidden="true" />
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 group-hover:text-teal-600 dark:group-hover:text-teal-400 transition-colors">
+                  Usato
+                </h2>
+                <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                  · {counts.usedPurchases}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('usato')}
+                className="text-xs font-semibold text-[var(--app-accent)] hover:underline whitespace-nowrap cursor-pointer"
+              >
+                Apri
+              </button>
+            </div>
+
+            <div className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
+              <button
+                type="button"
+                onClick={() => onNavigate('usato_valutazione')}
+                className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60 cursor-pointer"
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <ExternalLink className="h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-slate-800 dark:text-slate-100">
+                      Valutazione usato
+                    </p>
+                    <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                      {usedValuationLinksCount}{' '}
+                      {usedValuationLinksCount === 1 ? 'portale configurato' : 'portali configurati'}
+                    </p>
+                  </div>
+                </div>
+                <ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onNavigate('usato_acquisto')}
+                className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60 cursor-pointer"
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <Smartphone className="h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-slate-800 dark:text-slate-100">
+                      Acquisto usato
+                    </p>
+                    <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                      Caricamento dati, documenti e pagamento
+                    </p>
+                  </div>
+                </div>
+                <ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+              </button>
+            </div>
+          </section>
+
+          {/* Ordini da effettuare */}
+          <section className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 px-3.5 py-2.5">
+              <div className="flex items-center gap-2">
+                <PackageOpen className="h-4 w-4 text-violet-600 dark:text-violet-400" aria-hidden="true" />
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Ordini da effettuare
+                </h2>
+                <span className="font-mono text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                  · {counts.totalOrdersToPlace}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('ordini')}
+                className="text-xs font-semibold text-[var(--app-accent)] hover:underline whitespace-nowrap"
+              >
+                Gestisci
+              </button>
+            </div>
+
+            {pendingOrders.length === 0 ? (
+              <p className="px-3.5 py-5 text-center text-xs text-slate-500 dark:text-slate-400">
+                Nessun ricambio o accessorio da ordinare.
+              </p>
+            ) : (
+              <ul className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
+                {pendingOrders.map((item) => {
+                  const accessory = isAccessoryOrder(item);
+                  return (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onNavigate(accessory ? 'ordini_banco' : 'ordini_laboratorio')
+                        }
+                        className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-semibold text-slate-800 dark:text-slate-100">
+                            {accessory
+                              ? item.model || item.notes || item.category
+                              : `${item.category} ${item.brand} ${item.model}`.trim()}
+                          </p>
+                          <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                            {accessory ? 'Ordine al banco' : 'Laboratorio'}
+                            {item.customerName ? ` · ${item.customerName}` : ''}
+                          </p>
+                        </div>
+                        <span className="shrink-0">
+                          {accessory ? (
+                            <ShoppingBag className="h-3.5 w-3.5 text-fuchsia-500" aria-hidden="true" />
+                          ) : (
+                            <PackageOpen className="h-3.5 w-3.5 text-violet-500" aria-hidden="true" />
+                          )}
                         </span>
-                        <span
-                          className={`inline-flex items-center gap-1 transition-transform duration-150 group-hover:translate-x-0.5 whitespace-nowrap shrink-0 ${sub.actionClass}`}
-                        >
-                          <span>Apri</span>
-                          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                        </span>
-                      </div>
-                    </button>
+                      </button>
+                    </li>
                   );
                 })}
-              </div>
-            );
-          }
+              </ul>
+            )}
+          </section>
 
-          const Icon = item.icon;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={item.onClick}
-              className={`group flex min-h-[216px] flex-col justify-between rounded-xl border p-6 text-left transition-all duration-150 hover:-translate-y-0.5 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-950 ${item.cardClass}`}
-            >
-              <div>
-                <div className="flex items-center justify-between gap-3">
-                  <span
-                    className={`flex h-12 w-12 items-center justify-center rounded-xl ${item.iconBadgeClass}`}
-                  >
-                    <Icon className="h-6 w-6 stroke-[2.2]" aria-hidden="true" />
-                  </span>
-                </div>
-
-                <h2 className={`mt-6 text-xl font-bold tracking-tight ${item.titleClass}`}>
-                  {item.label}
+          {/* Appuntamenti e Promemoria */}
+          <section className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 px-3.5 py-2.5">
+              <div className="flex items-center gap-2">
+                <CalendarDays className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Appuntamenti e Promemoria
                 </h2>
-                <p className="mt-2 text-sm leading-relaxed text-slate-700/90 dark:text-slate-300/90">
-                  {item.description}
-                </p>
               </div>
+              <div className="flex items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('appuntamenti')}
+                  className="font-semibold text-emerald-600 dark:text-emerald-400 hover:underline"
+                >
+                  Agenda
+                </button>
+                <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                  /
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('promemoria')}
+                  className="font-semibold text-cyan-600 dark:text-cyan-400 hover:underline"
+                >
+                  Note
+                </button>
+              </div>
+            </div>
 
-              <div
-                className={`mt-6 flex items-center justify-between gap-2 border-t pt-4 text-xs font-semibold ${item.footerBorderClass}`}
-              >
-                <span
-                  data-dashboard-metric={item.id}
-                  className={`truncate font-mono tabular-nums ${
-                    item.highlightMetricFlash ? 'spares-alert-flash font-bold' : item.metricClass
-                  }`}
-                >
-                  {item.metricText}
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1 transition-transform duration-150 group-hover:translate-x-0.5 whitespace-nowrap shrink-0 ${item.actionClass}`}
-                >
-                  <span>{item.actionLabel}</span>
-                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                </span>
-              </div>
-            </button>
-          );
-        })}
+            {activeAppointments.length === 0 && activeReminders.length === 0 ? (
+              <p className="px-3.5 py-5 text-center text-xs text-slate-500 dark:text-slate-400">
+                Nessun appuntamento o promemoria attivo.
+              </p>
+            ) : (
+              <ul className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
+                {activeAppointments.map((app) => (
+                  <li key={`app-${app.id}`}>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('appuntamenti')}
+                      className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold text-slate-800 dark:text-slate-100">
+                          {app.customerName || 'Appuntamento'}
+                        </p>
+                        <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                          {app.deviceModel || app.reason || 'Intervento programmato'}
+                        </p>
+                      </div>
+                      <span className="shrink-0 font-mono text-[11px] font-semibold tabular-nums text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                        {formatShortIsoDate(app.date)} · {app.timeSlot || '--:--'}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+                {activeReminders.map((rem) => (
+                  <li key={`rem-${rem.id}`}>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('promemoria')}
+                      className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold text-slate-800 dark:text-slate-100">
+                          {rem.activity || rem.customerName || 'Promemoria'}
+                        </p>
+                        {rem.customerName && (
+                          <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                            {rem.customerName}
+                            {rem.date ? ` · ${formatShortIsoDate(rem.date)}` : ''}
+                          </p>
+                        )}
+                      </div>
+                      <BellRing className="h-3.5 w-3.5 shrink-0 text-cyan-500" aria-hidden="true" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </div>
       </div>
     </div>
   );

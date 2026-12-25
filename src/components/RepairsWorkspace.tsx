@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import {
   ArrowDownUp,
+  ArrowLeft,
   BellRing,
   Check,
   CheckCircle2,
@@ -8,21 +9,13 @@ import {
   Copy,
   CopyPlus,
   ExternalLink,
-  FileCheck,
   Filter,
-  History,
   MessageCircle,
-  Paperclip,
   PlusCircle,
-  Printer,
   Search,
-  Settings,
-  ShieldCheck,
-  Signature,
-  Smartphone,
   Trash2,
-  UserPlus,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   applyCourtesyDeviceReturnToRepair,
@@ -30,23 +23,30 @@ import {
   buildStatusChangeRepairUpdate,
   buildWhatsAppMessage,
   buildWhatsAppUrl,
-  calculateRepairBillingSummary,
+  canTransitionRepairToStatus,
   countRepairsByStatus,
   filterAndSortRepairs,
   formatAcceptanceDateTime,
   formatEuro,
+  formatSafeItalianDate,
   getDeliveryUrgencyInfo,
-  getEffectiveAestheticNotes,
   getEffectiveOperationLog,
   getItalianDateInputValue,
+  getRepairCalculatedTotalToPay,
+  getRepairInfoIndicators,
   getRepairListAmounts,
+  getRepairQuoteDecision,
+  getRepairUnlockSummary,
   getSortedVisibleStatuses,
-  hasAestheticDamageOrPhotos,
   isDeliveredRepairStatus,
   isKoRepairStatus,
   isRepairDeliveryOverdue,
+  isSollecitoClearingStatus,
   resolveWhatsAppKindForStatus,
-  sanitizeUnlockPattern,
+  shouldClearUrgentOnStatusChange,
+  shouldPrintDeliveryReceiptOnHandover,
+  shouldSuggestWhatsAppForStatus,
+  type RepairInfoIndicator,
 } from '../../shared/logic';
 import type {
   Customer,
@@ -57,47 +57,28 @@ import type {
   SparePart,
   StatusConfig,
 } from '../../shared/types';
+import { copyTextToClipboard } from '../utils/clipboard';
+import { executeConfiguredReceiptPrint } from '../utils/directPrint';
 import { StatusIcon } from '../utils/icons';
+import type { ReceiptPaperFormat } from '../utils/printReceipt';
 import { CourtesyDeviceReturnModal } from './CourtesyDeviceReturnModal';
 import { CustomersView } from './CustomersView';
 import { DeliveryNotesModal } from './DeliveryNotesModal';
 import { KoDiagnosticModal } from './KoDiagnosticModal';
-import { OperationHistorySection } from './OperationHistorySection';
-import { PrintReceiptOverlay, type ReceiptPrintMode } from './PrintReceiptOverlay';
+import { PrintReceiptOverlay } from './PrintReceiptOverlay';
+import { QuickRepairView } from './QuickRepairView';
 import { QuickStatusBadgeMenu } from './QuickStatusBadgeMenu';
 import { QuotesSparesView } from './QuotesSparesView';
 import { RepairDetailView, type IncompleteAcceptanceInfo } from './RepairDetailView';
-import { SettingsView } from './SettingsView';
-import { UnlockPatternThumbnail } from './UnlockPatternPad';
-import { WhatsAppCommunicationModal, WhatsAppIcon } from './WhatsAppCommunicationModal';
 
 export type RepairsSubTab =
   | 'accetta'
+  | 'veloce'
   | 'lista'
   | 'ricambi'
   | 'clienti'
   | 'impostazioni'
   | 'dettaglio';
-
-function CrackedDisplayIcon({ className = 'h-4 w-4' }: { className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.9"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={className}
-      aria-hidden="true"
-    >
-      <rect x="4" y="2" width="16" height="20" rx="2" />
-      <path d="M13.5 2 L10.5 8 L14.5 11 L9.5 17 L11 22" />
-      <path d="M10.5 8 L4 10" />
-      <path d="M14.5 11 L20 13" />
-    </svg>
-  );
-}
 
 interface RepairsWorkspaceProps {
   subTab: RepairsSubTab;
@@ -114,7 +95,6 @@ interface RepairsWorkspaceProps {
   onSaveRepair: (repair: Partial<RepairTicket>) => Promise<RepairTicket>;
   onDeleteRepair: (repair: RepairTicket) => void;
   onDuplicateRepair: (repair: RepairTicket) => void;
-  onMultiAcceptance: (repair: RepairTicket) => void;
   onSaveCustomer: (customer: Partial<Customer>) => Promise<Customer>;
   onDeleteCustomer: (customer: Customer) => void;
   onClearAllCustomers: (payload: {
@@ -130,11 +110,15 @@ interface RepairsWorkspaceProps {
   highlightMissingTrigger?: number;
   externalSearchQuery?: string;
   externalSearchNonce?: number;
+  externalCustomerSearchQuery?: string;
+  externalCustomerSearchNonce?: number;
   urgentOnlyFilter?: boolean;
   onClearUrgentOnlyFilter?: () => void;
   operatorName?: string;
   operators?: Operator[];
   currentOperator?: Operator | null;
+  onGoBack?: () => void;
+  backTargetLabel?: string;
 }
 
 export function RepairsWorkspace({
@@ -152,7 +136,6 @@ export function RepairsWorkspace({
   onSaveRepair,
   onDeleteRepair,
   onDuplicateRepair,
-  onMultiAcceptance,
   onSaveCustomer,
   onDeleteCustomer,
   onClearAllCustomers,
@@ -164,39 +147,48 @@ export function RepairsWorkspace({
   highlightMissingTrigger = 0,
   externalSearchQuery,
   externalSearchNonce = 0,
+  externalCustomerSearchQuery,
+  externalCustomerSearchNonce = 0,
   urgentOnlyFilter = false,
   onClearUrgentOnlyFilter,
   operatorName,
   operators = [],
   currentOperator = null,
+  onGoBack,
+  backTargetLabel = '',
 }: RepairsWorkspaceProps) {
+  const defaultWaitingStatusId = useMemo(() => {
+    const byId = settings.statuses.find((s) => s.id === 'attesa');
+    if (byId) return byId.id;
+    const byLabel = settings.statuses.find((s) => /attesa/i.test(s.label));
+    return byLabel?.id || 'attesa';
+  }, [settings.statuses]);
+
   const [searchQuery, setSearchQuery] = useState(externalSearchQuery ?? '');
-  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [statusFilter, setStatusFilter] = useState<string>(() =>
+    urgentOnlyFilter || externalSearchNonce > 0 ? 'all' : defaultWaitingStatusId
+  );
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
+  const prevSubTabRef = useRef<RepairsSubTab>(subTab);
+  const lastAppliedExternalSearchNonceRef = useRef<number>(externalSearchNonce);
 
   useEffect(() => {
-    if (externalSearchNonce > 0) {
+    if (externalSearchNonce > 0 && externalSearchNonce !== lastAppliedExternalSearchNonceRef.current) {
+      lastAppliedExternalSearchNonceRef.current = externalSearchNonce;
       setSearchQuery(externalSearchQuery ?? '');
       setStatusFilter('all');
     }
   }, [externalSearchQuery, externalSearchNonce]);
+
+  useEffect(() => {
+    if (urgentOnlyFilter) {
+      setStatusFilter('all');
+    }
+  }, [urgentOnlyFilter]);
+
   const [openStatusMenuRepairId, setOpenStatusMenuRepairId] = useState<string | null>(null);
   const [updatingStatusRepairId, setUpdatingStatusRepairId] = useState<string | null>(null);
   const [togglingUrgentRepairId, setTogglingUrgentRepairId] = useState<string | null>(null);
-  const [whatsAppModalRepairId, setWhatsAppModalRepairId] = useState<string | null>(null);
-  const [historyModalRepairId, setHistoryModalRepairId] = useState<string | null>(null);
-  const [receiptPreview, setReceiptPreview] = useState<{
-    repairId: string;
-    mode: ReceiptPrintMode;
-  } | null>(null);
-  const [detailInitialTab, setDetailInitialTab] = useState<1 | 2 | 3 | 4 | 5 | 6 | 7 | undefined>(
-    undefined
-  );
-  useEffect(() => {
-    if (subTab !== 'dettaglio') {
-      setDetailInitialTab(undefined);
-    }
-  }, [subTab]);
   const [pendingKoPrompt, setPendingKoPrompt] = useState<{
     repairId: string;
     status: StatusConfig;
@@ -212,32 +204,47 @@ export function RepairsWorkspace({
     status: StatusConfig;
   } | null>(null);
   const [deliveryNotesModalSaving, setDeliveryNotesModalSaving] = useState(false);
+  const [pendingListConsegnaPrint, setPendingListConsegnaPrint] = useState<{
+    repairId: string;
+    status: StatusConfig;
+    paperFormat?: ReceiptPaperFormat;
+    fallbackNotice?: string;
+  } | null>(null);
   const [todayIso, setTodayIso] = useState<string>(() => getItalianDateInputValue(new Date()));
   const autoOverdueTriggeredRef = useRef<Set<string>>(new Set());
   const manuallyDismissedOverdueRef = useRef<Set<string>>(new Set());
+  const [detailOpenNonce, setDetailOpenNonce] = useState(0);
+  const [focusImeiNonce, setFocusImeiNonce] = useState(0);
   const [toastHovered, setToastHovered] = useState(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [statusToast, setStatusToast] = useState<{
     id: string;
     repair: RepairTicket;
     status: StatusConfig;
+    suggestWhatsApp: boolean;
     whatsappMessage: string;
     whatsappUrl: string | null;
     copied: boolean;
     error?: string;
+    needsImeiAction?: boolean;
   } | null>(null);
 
   useEffect(() => {
+    const prevSubTab = prevSubTabRef.current;
+    prevSubTabRef.current = subTab;
     if (subTab !== 'lista') {
       setOpenStatusMenuRepairId(null);
-      setHistoryModalRepairId(null);
-      setWhatsAppModalRepairId(null);
-      setReceiptPreview(null);
       setPendingKoPrompt(null);
       setPendingCourtesyPrompt(null);
       setPendingDeliveryNotesPrompt(null);
+    } else if (
+      prevSubTab !== 'lista' &&
+      !urgentOnlyFilter &&
+      externalSearchNonce === lastAppliedExternalSearchNonceRef.current
+    ) {
+      setStatusFilter(defaultWaitingStatusId);
     }
-  }, [subTab]);
+  }, [subTab, urgentOnlyFilter, externalSearchNonce, defaultWaitingStatusId]);
 
   useEffect(() => {
     if (toastTimerRef.current) {
@@ -245,9 +252,10 @@ export function RepairsWorkspace({
       toastTimerRef.current = null;
     }
     if (!statusToast || toastHovered) return;
+    const durationMs = !statusToast.error && !statusToast.suggestWhatsApp ? 3500 : 9000;
     toastTimerRef.current = setTimeout(() => {
       setStatusToast(null);
-    }, 9000);
+    }, durationMs);
     return () => {
       if (toastTimerRef.current) {
         clearTimeout(toastTimerRef.current);
@@ -255,9 +263,66 @@ export function RepairsWorkspace({
     };
   }, [statusToast, toastHovered]);
 
+  const showStatusChangeToast = (saved: RepairTicket, nextStatus: StatusConfig) => {
+    const suggestWhatsApp = shouldSuggestWhatsAppForStatus(nextStatus);
+    const whatsappMessage = suggestWhatsApp
+      ? buildWhatsAppMessage(
+          saved,
+          nextStatus.label,
+          settings.shopName,
+          resolveWhatsAppKindForStatus(nextStatus)
+        )
+      : '';
+    const whatsappUrl = suggestWhatsApp
+      ? buildWhatsAppUrl(saved.customerPhone, whatsappMessage)
+      : null;
+    setStatusToast({
+      id: `${saved.id}_${Date.now()}`,
+      repair: saved,
+      status: nextStatus,
+      suggestWhatsApp,
+      whatsappMessage,
+      whatsappUrl,
+      copied: false,
+    });
+  };
+
+  const dismissOverdueIfLeavingWaiting = (repair: RepairTicket, nextStatus: StatusConfig) => {
+    if (
+      shouldClearUrgentOnStatusChange(repair.statusId, nextStatus, settings.statuses) &&
+      isRepairDeliveryOverdue(repair, todayIso)
+    ) {
+      const key = `${repair.id}:${repair.estimatedDeliveryDate ?? ''}`;
+      manuallyDismissedOverdueRef.current.add(key);
+    }
+  };
+
+  const customersById = useMemo(() => {
+    const map = new Map<string, Customer>();
+    for (const c of customers) {
+      map.set(c.id, c);
+    }
+    return map;
+  }, [customers]);
+
+  const getSecondaryPhone = (repair: RepairTicket): string => {
+    const direct = (repair.customerPhone2 || '').trim();
+    if (direct) return direct;
+    if (repair.customerId) {
+      return (customersById.get(repair.customerId)?.phone2 || '').trim();
+    }
+    return '';
+  };
+
+  const openRepairSummary = (repair: RepairTicket) => {
+    setDetailOpenNonce((n) => n + 1);
+    onSelectSubTab(repair.quickRepair ? 'veloce' : 'dettaglio', repair.id);
+  };
+
   const commitQuickStatusChange = async (repair: RepairTicket, nextStatus: StatusConfig) => {
     setUpdatingStatusRepairId(repair.id);
     try {
+      dismissOverdueIfLeavingWaiting(repair, nextStatus);
       const updatedPayload = buildStatusChangeRepairUpdate(
         repair,
         nextStatus,
@@ -265,22 +330,7 @@ export function RepairsWorkspace({
         operatorName
       );
       const saved = await onSaveRepair(updatedPayload);
-      const kind = resolveWhatsAppKindForStatus(nextStatus);
-      const whatsappMessage = buildWhatsAppMessage(
-        saved,
-        nextStatus.label,
-        settings.shopName,
-        kind
-      );
-      const whatsappUrl = buildWhatsAppUrl(saved.customerPhone, whatsappMessage);
-      setStatusToast({
-        id: `${saved.id}_${Date.now()}`,
-        repair: saved,
-        status: nextStatus,
-        whatsappMessage,
-        whatsappUrl,
-        copied: false,
-      });
+      showStatusChangeToast(saved, nextStatus);
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Errore durante il salvataggio dello stato';
@@ -288,6 +338,7 @@ export function RepairsWorkspace({
         id: `err_${Date.now()}`,
         repair,
         status: nextStatus,
+        suggestWhatsApp: false,
         whatsappMessage: '',
         whatsappUrl: null,
         copied: false,
@@ -304,6 +355,21 @@ export function RepairsWorkspace({
       return;
     }
     if (nextStatus.id === repair.statusId) return;
+    const statusGuard = canTransitionRepairToStatus(repair, nextStatus);
+    if (!statusGuard.allowed) {
+      setStatusToast({
+        id: `err_imei_${Date.now()}`,
+        repair,
+        status: nextStatus,
+        suggestWhatsApp: false,
+        whatsappMessage: '',
+        whatsappUrl: null,
+        copied: false,
+        error: statusGuard.reason,
+        needsImeiAction: true,
+      });
+      return;
+    }
     if (isDeliveredRepairStatus(nextStatus) && repair.deliveryNotesEnabled) {
       setPendingDeliveryNotesPrompt({ repairId: repair.id, status: nextStatus });
       return;
@@ -329,6 +395,71 @@ export function RepairsWorkspace({
     if (!pendingDeliveryNotesPrompt) return null;
     return repairs.find((r) => r.id === pendingDeliveryNotesPrompt.repairId) || null;
   }, [pendingDeliveryNotesPrompt, repairs]);
+
+  const deliveredStatus = useMemo(
+    () =>
+      getSortedVisibleStatuses(settings.statuses).find((s) => isDeliveredRepairStatus(s)) ??
+      settings.statuses.find((s) => isDeliveredRepairStatus(s)) ??
+      null,
+    [settings.statuses]
+  );
+
+  const pendingListConsegnaRepair = useMemo(() => {
+    if (!pendingListConsegnaPrint) return null;
+    return repairs.find((r) => r.id === pendingListConsegnaPrint.repairId) || null;
+  }, [pendingListConsegnaPrint, repairs]);
+
+  const handleListConsegnaClick = async (repair: RepairTicket) => {
+    if (!deliveredStatus || updatingStatusRepairId === repair.id) return;
+    const currentStatusObj =
+      settings.statuses.find((s) => s.id === repair.statusId) ?? repair.statusId;
+    if (isDeliveredRepairStatus(currentStatusObj)) return;
+
+    const statusGuard = canTransitionRepairToStatus(repair, deliveredStatus);
+    if (!statusGuard.allowed) {
+      setStatusToast({
+        id: `err_imei_${Date.now()}`,
+        repair,
+        status: deliveredStatus,
+        suggestWhatsApp: false,
+        whatsappMessage: '',
+        whatsappUrl: null,
+        copied: false,
+        error: statusGuard.reason,
+        needsImeiAction: true,
+      });
+      return;
+    }
+
+    if (shouldPrintDeliveryReceiptOnHandover(repair)) {
+      const outcome = await executeConfiguredReceiptPrint({
+        repair,
+        settings,
+        profileKey: 'repairDelivery',
+      });
+      if (outcome.status === 'printed_directly') {
+        await handleQuickStatusChange(repair, deliveredStatus);
+      } else {
+        setPendingListConsegnaPrint({
+          repairId: repair.id,
+          status: deliveredStatus,
+          paperFormat: outcome.profile.paperFormat,
+          fallbackNotice: outcome.notice,
+        });
+      }
+    } else {
+      await handleQuickStatusChange(repair, deliveredStatus);
+    }
+  };
+
+  const handleListDeliveryPrintCompleted = () => {
+    const pending = pendingListConsegnaPrint;
+    setPendingListConsegnaPrint(null);
+    if (!pending) return;
+    const targetRepair = repairs.find((r) => r.id === pending.repairId);
+    if (!targetRepair) return;
+    void handleQuickStatusChange(targetRepair, pending.status);
+  };
 
   const handleConfirmListDeliveryNotes = async () => {
     if (!pendingDeliveryNotesPrompt || !pendingDeliveryNotesRepair) return;
@@ -356,6 +487,7 @@ export function RepairsWorkspace({
     setCourtesyModalSaving(true);
     setUpdatingStatusRepairId(pendingCourtesyRepair.id);
     try {
+      dismissOverdueIfLeavingWaiting(pendingCourtesyRepair, nextStatus);
       const updatedPayload = applyCourtesyDeviceReturnToRepair(
         pendingCourtesyRepair,
         nextStatus,
@@ -364,22 +496,7 @@ export function RepairsWorkspace({
       );
       const saved = await onSaveRepair(updatedPayload);
       setPendingCourtesyPrompt(null);
-      const kind = resolveWhatsAppKindForStatus(nextStatus);
-      const whatsappMessage = buildWhatsAppMessage(
-        saved,
-        nextStatus.label,
-        settings.shopName,
-        kind
-      );
-      const whatsappUrl = buildWhatsAppUrl(saved.customerPhone, whatsappMessage);
-      setStatusToast({
-        id: `${saved.id}_${Date.now()}`,
-        repair: saved,
-        status: nextStatus,
-        whatsappMessage,
-        whatsappUrl,
-        copied: false,
-      });
+      showStatusChangeToast(saved, nextStatus);
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Errore durante il salvataggio dello stato';
@@ -387,6 +504,7 @@ export function RepairsWorkspace({
         id: `err_${Date.now()}`,
         repair: pendingCourtesyRepair,
         status: nextStatus,
+        suggestWhatsApp: false,
         whatsappMessage: '',
         whatsappUrl: null,
         copied: false,
@@ -407,6 +525,7 @@ export function RepairsWorkspace({
     setKoModalSaving(true);
     setUpdatingStatusRepairId(pendingKoRepair.id);
     try {
+      dismissOverdueIfLeavingWaiting(pendingKoRepair, nextStatus);
       const updatedPayload = applyKoDiagnosticFeeToRepair(
         pendingKoRepair,
         nextStatus,
@@ -419,22 +538,7 @@ export function RepairsWorkspace({
       );
       const saved = await onSaveRepair(updatedPayload);
       setPendingKoPrompt(null);
-      const kind = resolveWhatsAppKindForStatus(nextStatus);
-      const whatsappMessage = buildWhatsAppMessage(
-        saved,
-        nextStatus.label,
-        settings.shopName,
-        kind
-      );
-      const whatsappUrl = buildWhatsAppUrl(saved.customerPhone, whatsappMessage);
-      setStatusToast({
-        id: `${saved.id}_${Date.now()}`,
-        repair: saved,
-        status: nextStatus,
-        whatsappMessage,
-        whatsappUrl,
-        copied: false,
-      });
+      showStatusChangeToast(saved, nextStatus);
     } catch (err) {
       const message =
         err instanceof Error ? err.message : 'Errore durante il salvataggio dello stato KO';
@@ -442,6 +546,7 @@ export function RepairsWorkspace({
         id: `err_${Date.now()}`,
         repair: pendingKoRepair,
         status: nextStatus,
+        suggestWhatsApp: false,
         whatsappMessage: '',
         whatsappUrl: null,
         copied: false,
@@ -491,9 +596,18 @@ export function RepairsWorkspace({
     return () => window.clearInterval(timer);
   }, []);
 
+  const isAutoOverdueEligible = (repair: RepairTicket): boolean => {
+    const statusObj =
+      settings.statuses.find((s) => s.id === repair.statusId) ?? repair.statusId;
+    return !isSollecitoClearingStatus(statusObj) && isRepairDeliveryOverdue(repair, todayIso);
+  };
+
   // Automatically activate and persist "Sollecita" (urgent: true) when today > estimatedDeliveryDate
   useEffect(() => {
     const overdueToActivate = repairs.filter((repair) => {
+      const statusObj =
+        settings.statuses.find((s) => s.id === repair.statusId) ?? repair.statusId;
+      if (isSollecitoClearingStatus(statusObj)) return false;
       if (!isRepairDeliveryOverdue(repair, todayIso)) return false;
       const key = `${repair.id}:${repair.estimatedDeliveryDate ?? ''}`;
       if (manuallyDismissedOverdueRef.current.has(key)) return false;
@@ -526,19 +640,19 @@ export function RepairsWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [repairs, todayIso, onSaveRepair]);
+  }, [repairs, todayIso, onSaveRepair, settings.statuses]);
 
   const isEffectiveUrgent = (repair: RepairTicket): boolean => {
     if (repair.urgent) return true;
     const key = `${repair.id}:${repair.estimatedDeliveryDate ?? ''}`;
     if (manuallyDismissedOverdueRef.current.has(key)) return false;
-    return isRepairDeliveryOverdue(repair, todayIso);
+    return isAutoOverdueEligible(repair);
   };
 
   const handleToggleUrgent = async (repair: RepairTicket) => {
     const nextUrgent = !isEffectiveUrgent(repair);
     const key = `${repair.id}:${repair.estimatedDeliveryDate ?? ''}`;
-    if (!nextUrgent && isRepairDeliveryOverdue(repair, todayIso)) {
+    if (!nextUrgent && isAutoOverdueEligible(repair)) {
       manuallyDismissedOverdueRef.current.add(key);
     } else if (nextUrgent) {
       manuallyDismissedOverdueRef.current.delete(key);
@@ -562,11 +676,21 @@ export function RepairsWorkspace({
     return `${match[3]}/${match[2]}/${match[1]}`;
   };
 
-  const renderEstimatedDeliveryBadge = (repair: RepairTicket, fallbackColor?: string) => {
+  const renderEstimatedDeliveryBadge = (
+    repair: RepairTicket,
+    fallbackColor?: string,
+    compactDesktop = false
+  ) => {
     const formatted = formatEstimatedDeliveryDate(repair.estimatedDeliveryDate);
+    const sizeCls = compactDesktop
+      ? 'px-1 py-0.5 text-[0.625rem] tracking-tight'
+      : 'px-2 py-0.5 text-xs';
     if (!repair.estimatedDeliveryDate) {
       return (
-        <span className="font-mono text-xs tabular-nums" style={fallbackColor ? { color: fallbackColor } : undefined}>
+        <span
+          className={`font-mono tabular-nums ${compactDesktop ? 'text-xs' : 'text-xs'}`}
+          style={fallbackColor ? { color: fallbackColor } : undefined}
+        >
           —
         </span>
       );
@@ -579,7 +703,7 @@ export function RepairsWorkspace({
         <span
           data-delivery-urgency="overdue"
           title={urgency.label}
-          className="delivery-pulse-overdue inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-xs font-bold tabular-nums"
+          className={`delivery-pulse-overdue inline-flex max-w-full items-center whitespace-nowrap rounded-md border font-mono font-bold tabular-nums ${sizeCls}`}
         >
           {formatted}
         </span>
@@ -590,7 +714,7 @@ export function RepairsWorkspace({
         <span
           data-delivery-urgency="today"
           title={urgency.label}
-          className="delivery-pulse-today inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-xs font-bold tabular-nums"
+          className={`delivery-pulse-today inline-flex max-w-full items-center whitespace-nowrap rounded-md border font-mono font-bold tabular-nums ${sizeCls}`}
         >
           {formatted}
         </span>
@@ -601,7 +725,7 @@ export function RepairsWorkspace({
         <span
           data-delivery-urgency="soon"
           title={urgency.label}
-          className="delivery-pulse-soon inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-xs font-bold tabular-nums"
+          className={`delivery-pulse-soon inline-flex max-w-full items-center whitespace-nowrap rounded-md border font-mono font-bold tabular-nums ${sizeCls}`}
         >
           {formatted}
         </span>
@@ -612,7 +736,7 @@ export function RepairsWorkspace({
         <span
           data-delivery-urgency="ok"
           title={urgency.label}
-          className="inline-flex items-center rounded-md border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 font-mono text-xs font-semibold tabular-nums text-emerald-700 dark:text-emerald-300"
+          className={`inline-flex max-w-full items-center whitespace-nowrap rounded-md border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/40 font-mono font-semibold tabular-nums text-emerald-700 dark:text-emerald-300 ${sizeCls}`}
         >
           {formatted}
         </span>
@@ -633,68 +757,36 @@ export function RepairsWorkspace({
 
   const handleCopyToastMessage = async () => {
     if (!statusToast?.whatsappMessage) return;
-    try {
-      await navigator.clipboard.writeText(statusToast.whatsappMessage);
-      setStatusToast((prev) => (prev ? { ...prev, copied: true } : null));
-      const latestRepair =
-        repairs.find((r) => r.id === statusToast.repair.id) || statusToast.repair;
-      void handleLogWhatsAppCommunication(latestRepair, {
-        templateTitle: statusToast.status.label,
-        phone: latestRepair.customerPhone || '—',
-        message: statusToast.whatsappMessage,
-        channel: 'copia',
-      });
-    } catch {
-      // Fallback ignored if clipboard permissions are blocked
-    }
-  };
-
-  const formatShortLogTimestamp = (isoString: string): string => {
-    const d = new Date(isoString);
-    if (Number.isNaN(d.getTime())) return '';
-    return new Intl.DateTimeFormat('it-IT', {
-      timeZone: 'Europe/Rome',
-      day: '2-digit',
-      month: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(d);
-  };
-
-  const getStatusAndCommunicationHistory = (repair: RepairTicket): OperationLogEntry[] => {
-    return getEffectiveOperationLog(repair, settings.statuses).filter(
-      (entry) => entry.type === 'stato' || entry.type === 'whatsapp'
-    );
-  };
-
-  const getAestheticDamageTooltip = (repair: RepairTicket): string => {
-    const notes = getEffectiveAestheticNotes(repair).trim();
-    const photosCount = repair.aestheticPhotos?.length ?? 0;
-    const parts: string[] = [];
-    if (notes) {
-      const excerpt = notes.length > 90 ? `${notes.slice(0, 90)}…` : notes;
-      parts.push(`Segni o rotture: ${excerpt}`);
-    }
-    if (photosCount > 0) {
-      parts.push(`${photosCount} ${photosCount === 1 ? 'foto allegata' : 'foto allegate'}`);
-    }
-    return `${parts.join(' · ') || 'Segni o rotture riscontrate'} — apri riquadro 03`;
-  };
-
-  const getSignatureTooltip = (repair: RepairTicket): string => {
-    if (repair.customerSignatureSignedAt) {
-      const formatted = formatShortLogTimestamp(repair.customerSignatureSignedAt);
-      if (formatted) {
-        return `Firma cliente acquisita (${formatted}) — apri riquadro 06`;
-      }
-    }
-    return 'Firma cliente acquisita — apri riquadro 06';
+    const ok = await copyTextToClipboard(statusToast.whatsappMessage);
+    if (!ok) return;
+    setStatusToast((prev) => (prev ? { ...prev, copied: true } : null));
+    const latestRepair =
+      repairs.find((r) => r.id === statusToast.repair.id) || statusToast.repair;
+    void handleLogWhatsAppCommunication(latestRepair, {
+      templateTitle: statusToast.status.label,
+      phone: latestRepair.customerPhone || '—',
+      message: statusToast.whatsappMessage,
+      channel: 'copia',
+    });
   };
 
   const visibleStatuses = useMemo(
     () => getSortedVisibleStatuses(settings.statuses),
     [settings.statuses]
   );
+
+  const getRepairStatusColor = (statusId: string): string => {
+    const statusObj =
+      settings.statuses.find((s) => s.id === statusId) ??
+      visibleStatuses[0] ??
+      settings.statuses[0];
+    const raw = (statusObj?.color || '').trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(raw)) return raw;
+    if (/^#[0-9a-fA-F]{3}$/.test(raw)) {
+      return `#${raw[1]}${raw[1]}${raw[2]}${raw[2]}${raw[3]}${raw[3]}`;
+    }
+    return '#2563EB';
+  };
 
   const statusCounts = useMemo(
     () => countRepairsByStatus(repairs, settings.statuses),
@@ -716,34 +808,9 @@ export function RepairsWorkspace({
     return repairs.find((r) => r.id === selectedRepairId) || null;
   }, [selectedRepairId, repairs]);
 
-  const whatsAppModalRepair = useMemo(() => {
-    if (!whatsAppModalRepairId) return null;
-    return repairs.find((r) => r.id === whatsAppModalRepairId) || null;
-  }, [whatsAppModalRepairId, repairs]);
-
-  const historyModalRepair = useMemo(() => {
-    if (!historyModalRepairId) return null;
-    return repairs.find((r) => r.id === historyModalRepairId) || null;
-  }, [historyModalRepairId, repairs]);
-
-  const receiptPreviewRepair = useMemo(() => {
-    if (!receiptPreview) return null;
-    return repairs.find((r) => r.id === receiptPreview.repairId) || null;
-  }, [receiptPreview, repairs]);
-
-  useEffect(() => {
-    if (!historyModalRepairId) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setHistoryModalRepairId(null);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [historyModalRepairId]);
-
   const quickButtons: {
     id: Exclude<RepairsSubTab, 'dettaglio'>;
+    testId?: string;
     label: string;
     icon: typeof PlusCircle;
     activeClass: string;
@@ -751,78 +818,114 @@ export function RepairsWorkspace({
   }[] = [
     {
       id: 'accetta',
-      label: 'Accetta riparazione',
+      testId: 'new-repair-btn',
+      label: 'Riparazione completa',
       icon: PlusCircle,
-      activeClass: 'border-emerald-600 bg-emerald-600 text-white shadow-sm hover:bg-emerald-700',
+      activeClass:
+        'border-amber-500 bg-amber-500 text-white shadow-sm hover:bg-amber-600',
       inactiveClass:
-        'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60',
+        'border-amber-300 dark:border-amber-700/80 bg-amber-50/80 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 hover:bg-amber-100/80 dark:hover:bg-amber-950/70',
+    },
+    {
+      id: 'veloce',
+      testId: 'quick-repair-btn',
+      label: 'Riparazione veloce',
+      icon: Zap,
+      activeClass:
+        'border-amber-500 bg-amber-500 text-white shadow-sm hover:bg-amber-600',
+      inactiveClass:
+        'border-amber-300 dark:border-amber-700/80 bg-amber-50/80 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 hover:bg-amber-100/80 dark:hover:bg-amber-950/70',
     },
     {
       id: 'lista',
       label: 'Lista riparazioni',
       icon: ClipboardList,
-      activeClass: 'border-blue-600 bg-blue-600 text-white shadow-sm hover:bg-blue-700',
+      activeClass:
+        'border-amber-500 bg-amber-500 text-white shadow-sm hover:bg-amber-600',
       inactiveClass:
-        'border-blue-200 dark:border-blue-800/70 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60',
-    },
-    {
-      id: 'impostazioni',
-      label: 'Impostazioni',
-      icon: Settings,
-      activeClass: 'border-rose-600 bg-rose-600 text-white shadow-sm hover:bg-rose-700',
-      inactiveClass:
-        'border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/60',
+        'border-amber-300 dark:border-amber-700/80 bg-amber-50/80 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 hover:bg-amber-100/80 dark:hover:bg-amber-950/70',
     },
   ];
 
   const renderSollecitaButton = (repair: RepairTicket, includeDesktopAttr = false) => {
     const urgentActive = isEffectiveUrgent(repair);
-    const overdue = isRepairDeliveryOverdue(repair, todayIso);
+    const overdue = isAutoOverdueEligible(repair);
+    const tooltipText = urgentActive
+      ? overdue
+        ? 'Sollecito attivo automaticamente (consegna prevista scaduta) · Clicca per disattivare'
+        : 'Riparazione sollecitata dal cliente · Clicca per disattivare'
+      : 'Sollecita riparazione · Clicca per segnalare un sollecito del cliente';
     return (
       <button
         type="button"
         {...(includeDesktopAttr ? { 'data-sollecita-btn': repair.id } : {})}
         aria-pressed={urgentActive}
+        aria-label={tooltipText}
         disabled={togglingUrgentRepairId === repair.id}
-        title={
-          urgentActive
-            ? overdue
-              ? 'Sollecito attivo automaticamente (consegna prevista scaduta) · Clicca per disattivare'
-              : 'Riparazione sollecitata dal cliente · Clicca per disattivare'
-            : 'Clicca per segnalare un sollecito del cliente'
-        }
+        title={tooltipText}
         onClick={(e) => {
           e.stopPropagation();
           void handleToggleUrgent(repair);
         }}
-        className={`inline-flex h-7 w-fit items-center gap-1 rounded-md border px-2 text-[11px] font-bold uppercase tracking-wide transition-colors disabled:opacity-60 whitespace-nowrap ${
+        className={`inline-flex w-full shrink-0 items-center justify-start whitespace-nowrap rounded-md border font-semibold leading-none transition-colors disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] ${
+          includeDesktopAttr ? 'gap-1 px-1.5 py-1 text-[0.6875rem]' : 'gap-1.5 px-2 py-1.5 text-xs'
+        } ${
           urgentActive
             ? 'sollecita-flash'
             : 'border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-400 hover:bg-slate-200/80 dark:hover:bg-slate-700 hover:text-slate-800 dark:hover:text-slate-100'
         }`}
       >
-        <BellRing className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <BellRing
+          className={includeDesktopAttr ? 'h-3 w-3 shrink-0' : 'h-3.5 w-3.5 shrink-0'}
+          aria-hidden="true"
+        />
         <span>Sollecita</span>
       </button>
     );
   };
 
-  const renderWhatsAppIconButton = (repair: RepairTicket) => (
-    <button
-      type="button"
-      data-whatsapp-btn={repair.id}
-      aria-label={`Invia comunicazione WhatsApp per scheda ${repair.ticketNumber}`}
-      title="Invia comunicazione WhatsApp"
-      onClick={(e) => {
-        e.stopPropagation();
-        setWhatsAppModalRepairId(repair.id);
-      }}
-      className="inline-flex h-7 w-fit shrink-0 items-center justify-center gap-1.5 rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 px-2 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 transition-colors hover:border-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 whitespace-nowrap"
-    >
-      <WhatsAppIcon className="h-3.5 w-3.5 shrink-0" />
-      <span>WhatsApp</span>
-    </button>
-  );
+  const renderConsegnaButton = (repair: RepairTicket, compactDesktop = false) => {
+    if (!deliveredStatus) return null;
+    const currentStatusObj =
+      settings.statuses.find((s) => s.id === repair.statusId) ?? repair.statusId;
+    const alreadyDelivered = isDeliveredRepairStatus(currentStatusObj);
+    const willPrintReceipt = shouldPrintDeliveryReceiptOnHandover(repair);
+    const tooltipText = alreadyDelivered
+      ? 'Scheda già in stato Consegnato'
+      : willPrintReceipt
+        ? 'Consegna · Stampa ricevuta di consegna e imposta lo stato su Consegnato'
+        : 'Consegna · Totale 0,00 €: imposta direttamente lo stato su Consegnato';
+    return (
+      <button
+        type="button"
+        data-testid={
+          compactDesktop
+            ? `consegna-repair-btn-${repair.id}`
+            : `mobile-consegna-repair-btn-${repair.id}`
+        }
+        aria-label={tooltipText}
+        disabled={alreadyDelivered || updatingStatusRepairId === repair.id}
+        title={tooltipText}
+        onClick={(e) => {
+          e.stopPropagation();
+          void handleListConsegnaClick(repair);
+        }}
+        className={`inline-flex w-full shrink-0 items-center justify-start whitespace-nowrap rounded-md border font-semibold leading-none transition-colors disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+          compactDesktop ? 'gap-1 px-1.5 py-1 text-[0.6875rem]' : 'gap-1.5 px-2 py-1.5 text-xs'
+        } ${
+          alreadyDelivered
+            ? 'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/35 text-emerald-700/75 dark:text-emerald-300/75 opacity-70'
+            : 'border-blue-600 dark:border-blue-500 bg-blue-600 dark:bg-blue-600 text-white hover:bg-blue-700 dark:hover:bg-blue-500 disabled:opacity-50'
+        }`}
+      >
+        <CheckCircle2
+          className={compactDesktop ? 'h-3 w-3 shrink-0' : 'h-3.5 w-3.5 shrink-0'}
+          aria-hidden="true"
+        />
+        <span>Consegna</span>
+      </button>
+    );
+  };
 
   const renderDeleteRepairButton = (repair: RepairTicket, compactDesktop = false) => (
     <button
@@ -836,9 +939,14 @@ export function RepairsWorkspace({
         e.stopPropagation();
         onDeleteRepair(repair);
       }}
-      className="inline-flex h-7 w-fit items-center gap-1 rounded-md border border-red-200 dark:border-red-900/70 bg-red-50/80 dark:bg-red-950/40 px-2 text-[11px] font-semibold text-red-600 dark:text-red-400 transition-colors hover:border-red-400 dark:hover:border-red-600 hover:bg-red-100 dark:hover:bg-red-900/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 whitespace-nowrap"
+      className={`inline-flex w-full shrink-0 items-center justify-start whitespace-nowrap rounded-md border border-red-200 dark:border-red-900/70 bg-red-50/80 dark:bg-red-950/40 font-semibold leading-none text-red-600 dark:text-red-400 transition-colors hover:border-red-400 dark:hover:border-red-600 hover:bg-red-100 dark:hover:bg-red-900/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 ${
+        compactDesktop ? 'gap-1 px-1.5 py-1 text-[0.6875rem]' : 'gap-1.5 px-2 py-1.5 text-xs'
+      }`}
     >
-      <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <Trash2
+        className={compactDesktop ? 'h-3 w-3 shrink-0' : 'h-3.5 w-3.5 shrink-0'}
+        aria-hidden="true"
+      />
       <span>Elimina</span>
     </button>
   );
@@ -857,332 +965,271 @@ export function RepairsWorkspace({
         e.stopPropagation();
         onDuplicateRepair(repair);
       }}
-      className="inline-flex h-7 w-fit items-center gap-1 rounded-md border border-indigo-200 dark:border-indigo-900/70 bg-indigo-50/80 dark:bg-indigo-950/40 px-2 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 transition-colors hover:border-indigo-400 dark:hover:border-indigo-600 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 whitespace-nowrap"
+      className={`inline-flex w-full shrink-0 items-center justify-start whitespace-nowrap rounded-md border border-indigo-200 dark:border-indigo-900/70 bg-indigo-50/80 dark:bg-indigo-950/40 font-semibold leading-none text-indigo-600 dark:text-indigo-400 transition-colors hover:border-indigo-400 dark:hover:border-indigo-600 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+        compactDesktop ? 'gap-1 px-1.5 py-1 text-[0.6875rem]' : 'gap-1.5 px-2 py-1.5 text-xs'
+      }`}
     >
-      <CopyPlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <CopyPlus
+        className={compactDesktop ? 'h-3 w-3 shrink-0' : 'h-3.5 w-3.5 shrink-0'}
+        aria-hidden="true"
+      />
       <span>Duplica</span>
     </button>
   );
 
-  const renderMultiAcceptanceButton = (repair: RepairTicket, compactDesktop = false) => (
-    <button
-      type="button"
-      data-testid={
-        compactDesktop
-          ? `multi-accept-repair-btn-${repair.id}`
-          : `mobile-multi-accept-repair-btn-${repair.id}`
-      }
-      aria-label={`Accettazione multipla per cliente scheda ${repair.ticketNumber}`}
-      title="Accettazione multipla (nuova scheda con stessi dati cliente)"
-      onClick={(e) => {
-        e.stopPropagation();
-        onMultiAcceptance(repair);
-      }}
-      className="inline-flex h-7 w-fit items-center gap-1 rounded-md border border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/80 dark:bg-emerald-950/40 px-2 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 transition-colors hover:border-emerald-400 dark:hover:border-emerald-600 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 whitespace-nowrap"
-    >
-      <UserPlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-      <span>Acc. multipla</span>
-    </button>
-  );
-
-  const renderImeiSearchButton = (repair: RepairTicket, compactDesktop = false) => {
-    const trimmedImei = (repair.imeiOrSerial || '').trim();
-    if (!trimmedImei) return null;
-    const isActive = searchQuery.trim().toLowerCase() === trimmedImei.toLowerCase();
-    return (
-      <button
-        type="button"
-        data-testid={
-          compactDesktop
-            ? `search-imei-btn-${repair.id}`
-            : `mobile-search-imei-btn-${repair.id}`
-        }
-        aria-pressed={isActive}
-        aria-label={`Cerca tutte le schede con IMEI o Seriale ${trimmedImei}`}
-        title={
-          isActive
-            ? `Filtro attivo su IMEI/Seriale ${trimmedImei} · Clicca per rimuovere`
-            : `Cerca tutte le schede collegate a IMEI/Seriale ${trimmedImei}`
-        }
-        onClick={(e) => {
-          e.stopPropagation();
-          if (isActive) {
-            setSearchQuery('');
-          } else {
-            setSearchQuery(trimmedImei);
-            setStatusFilter('all');
-            onClearUrgentOnlyFilter?.();
-          }
-        }}
-        className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] ${
-          isActive
-            ? 'border-[var(--app-accent)] bg-[var(--app-accent)] text-white'
-            : 'border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-[var(--app-accent)] hover:bg-[var(--app-accent-soft)] hover:text-[var(--app-accent)]'
-        }`}
-      >
-        <Search className="h-3 w-3 shrink-0" aria-hidden="true" />
-      </button>
-    );
+  const getRepairInfoBadgeClass = (indicator: RepairInfoIndicator) => {
+    switch (indicator.id) {
+      case 'privacy':
+        return 'border-violet-300 dark:border-violet-700 bg-violet-100 dark:bg-violet-950/70 text-violet-800 dark:text-violet-200';
+      case 'aesthetic':
+        return 'border-amber-300 dark:border-amber-700 bg-amber-100 dark:bg-amber-950/70 text-amber-900 dark:text-amber-200';
+      case 'courtesy':
+        return 'border-cyan-300 dark:border-cyan-700 bg-cyan-100 dark:bg-cyan-950/70 text-cyan-800 dark:text-cyan-200';
+      case 'warranty':
+        return 'border-emerald-300 dark:border-emerald-700 bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-200';
+      case 'deliveryNotes':
+        return 'border-rose-300 dark:border-rose-700 bg-rose-100 dark:bg-rose-950/70 text-rose-800 dark:text-rose-200';
+      case 'signature':
+        return 'border-fuchsia-300 dark:border-fuchsia-700 bg-fuchsia-100 dark:bg-fuchsia-950/70 text-fuchsia-800 dark:text-fuchsia-200';
+      case 'attachments':
+        return 'border-blue-300 dark:border-blue-700 bg-blue-100 dark:bg-blue-950/70 text-blue-800 dark:text-blue-200';
+    }
   };
 
-  const renderStatusAndCommunicationsBar = (
-    repair: RepairTicket,
-    historyEntries: OperationLogEntry[],
-    variant: 'desktop' | 'mobile'
-  ) => {
-    const isDesktop = variant === 'desktop';
-    const prefix = isDesktop ? '' : 'mobile-';
-    const menuRepairId = `${variant}:${repair.id}`;
-    const activeWarrantyLabels: string[] = [];
-    if (repair.warranty90Days) activeWarrantyLabels.push('Garanzia 90gg');
-    if (repair.warrantyPurchase) activeWarrantyLabels.push('Garanzia acquisto');
-    if (repair.warrantyExternalManagement)
-      activeWarrantyLabels.push('Gestione garanzia ext');
-    const hasAestheticDamage = hasAestheticDamageOrPhotos(repair);
-    const hasCustomerSignature = Boolean((repair.customerSignature || '').trim());
-    const hasAttachments =
-      Boolean((repair.attachmentNotes || '').trim()) || (repair.attachments?.length ?? 0) > 0;
-    const historyTooltip =
-      historyEntries.length > 0
-        ? `Cronologia (${historyEntries.length}) · ${historyEntries[0].title} (${formatShortLogTimestamp(historyEntries[0].timestamp)})`
-        : 'Apri la cronologia completa di cambi stato e messaggi WhatsApp';
+  const renderRepairInfoBadges = (repair: RepairTicket, compactDesktop = true) => {
+    const indicators = getRepairInfoIndicators(repair);
+    if (indicators.length === 0) {
+      return (
+        <span
+          data-testid={
+            compactDesktop ? `repair-info-cell-${repair.id}` : `mobile-repair-info-cell-${repair.id}`
+          }
+          className="text-xs text-slate-400 dark:text-slate-500"
+        >
+          —
+        </span>
+      );
+    }
 
-    const courtesyTooltipParts: string[] = ['Dispositivo di cortesia consegnato'];
-    if ((repair.courtesyDeviceDetails || '').trim()) {
-      courtesyTooltipParts.push((repair.courtesyDeviceDetails || '').trim());
+    const columns: RepairInfoIndicator[][] = [];
+    for (let i = 0; i < indicators.length; i += 3) {
+      columns.push(indicators.slice(i, i + 3));
     }
-    if (repair.courtesyAccessoriesDelivered && (repair.courtesyAccessoriesDetails || '').trim()) {
-      courtesyTooltipParts.push(`Accessori: ${(repair.courtesyAccessoriesDetails || '').trim()}`);
-    } else if (repair.courtesyAccessoriesDelivered) {
-      courtesyTooltipParts.push('Accessori consegnati');
-    }
-    const courtesyTooltip = `${courtesyTooltipParts.join(' · ')} — apri riquadro 04`;
-    const isRepairSectionEnabled = Boolean(repair.repairSectionEnabled);
-    const repairBilling = calculateRepairBillingSummary(
-      repair.costItems || [],
-      repair.repairDiscount,
-      repair.depositAmount
-    );
-    const canPrintDeliveryReceipt = isRepairSectionEnabled && repairBilling.totalQuantity >= 1;
 
     return (
       <div
-        data-testid={`${prefix}status-actions-row-${repair.id}`}
-        className="flex w-full flex-wrap items-center justify-center gap-1.5"
+        data-testid={
+          compactDesktop ? `repair-info-cell-${repair.id}` : `mobile-repair-info-cell-${repair.id}`
+        }
+        className={`flex items-start gap-1 ${compactDesktop ? 'justify-center' : 'justify-start'}`}
       >
-        <QuickStatusBadgeMenu
-          repairId={menuRepairId}
-          ticketNumber={repair.ticketNumber}
-          currentStatusId={repair.statusId}
-          statuses={settings.statuses}
-          isOpen={openStatusMenuRepairId === menuRepairId}
-          isUpdating={updatingStatusRepairId === repair.id}
-          onToggleOpen={setOpenStatusMenuRepairId}
-          onSelectStatus={(nextStatus) => void handleQuickStatusChange(repair, nextStatus)}
-        />
+        {columns.map((colItems, colIdx) => (
+          <div key={colIdx} data-info-col={colIdx} className="flex min-w-0 flex-col gap-0.5">
+            {colItems.map((item) => (
+              <span
+                key={item.id}
+                data-info-flag={item.id}
+                title={item.tooltip}
+                aria-label={item.tooltip}
+                className={`inline-block max-w-full truncate rounded border font-semibold leading-tight ${
+                  compactDesktop
+                    ? 'px-1.5 py-0.5 text-[0.625rem]'
+                    : 'px-2 py-0.5 text-[0.6875rem]'
+                } ${getRepairInfoBadgeClass(item)}`}
+              >
+                {item.label}
+              </span>
+            ))}
+          </div>
+        ))}
+      </div>
+    );
+  };
 
-        <button
-          type="button"
-          data-testid={`${prefix}acceptance-receipt-btn-${repair.id}`}
-          aria-label={`Ricevuta accettazione scheda ${repair.ticketNumber}`}
-          title="Stampa o visualizza anteprima Ricevuta accettazione"
-          onClick={(e) => {
-            e.stopPropagation();
-            setReceiptPreview({ repairId: repair.id, mode: 'accettazione' });
-          }}
-          className="inline-flex h-7 w-fit shrink-0 items-center justify-center gap-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 text-[11px] font-semibold text-slate-700 dark:text-slate-200 transition-colors hover:bg-slate-50 dark:hover:bg-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] whitespace-nowrap"
-        >
-          <Printer className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>Ricevuta accettazione</span>
-        </button>
-
-        <button
-          type="button"
-          data-testid={`${prefix}delivery-receipt-btn-${repair.id}`}
-          disabled={!canPrintDeliveryReceipt}
-          aria-label={`Ricevuta di consegna scheda ${repair.ticketNumber}`}
-          title={
-            !isRepairSectionEnabled
-              ? 'Abilita il riquadro 5 con il tasto Ripara per sbloccare la stampa'
-              : repairBilling.totalQuantity < 1
-                ? 'Inserisci almeno 1 quantità nella lista ricambi per stampare la ricevuta di consegna'
-                : 'Stampa o visualizza anteprima Ricevuta di consegna'
-          }
-          onClick={(e) => {
-            e.stopPropagation();
-            if (canPrintDeliveryReceipt) {
-              setReceiptPreview({ repairId: repair.id, mode: 'consegna' });
-            }
-          }}
-          className="inline-flex h-7 w-fit shrink-0 items-center justify-center gap-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 text-[11px] font-semibold text-slate-700 dark:text-slate-200 transition-colors hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] whitespace-nowrap"
-        >
-          <FileCheck className="h-3.5 w-3.5 shrink-0 text-[var(--app-accent)]" aria-hidden="true" />
-          <span>Ricevuta di consegna</span>
-        </button>
-
-        {renderSollecitaButton(repair, isDesktop)}
-        {renderDuplicateRepairButton(repair, isDesktop)}
-        {renderMultiAcceptanceButton(repair, isDesktop)}
-        {renderDeleteRepairButton(repair, isDesktop)}
-
+  const renderUnlockIndicator = (repair: RepairTicket, compactDesktop = true) => {
+    const unlock = getRepairUnlockSummary(repair);
+    return (
+      <span
+        data-testid={
+          compactDesktop ? `repair-unlock-badge-${repair.id}` : `mobile-repair-unlock-badge-${repair.id}`
+        }
+        data-unlock-used={unlock.used ? 'true' : 'false'}
+        title={unlock.tooltip}
+        className={`inline-flex max-w-full items-center gap-1 rounded-md border font-semibold leading-tight ${
+          compactDesktop ? 'px-1.5 py-0.5 text-[0.6875rem]' : 'px-2 py-0.5 text-xs'
+        } ${
+          unlock.used
+            ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-200'
+            : 'border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+        }`}
+      >
         <span
-          className="mx-0.5 hidden h-4 w-px bg-slate-200 dark:bg-slate-700 sm:inline-block"
+          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+            unlock.used ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-500'
+          }`}
           aria-hidden="true"
         />
+        <span className="break-words whitespace-normal text-left">{unlock.label}</span>
+      </span>
+    );
+  };
 
-        {renderWhatsAppIconButton(repair)}
+  const renderQuoteAmountBadge = (repair: RepairTicket, compactDesktop = true) => {
+    const amounts = getRepairListAmounts(repair);
+    const quoteDecision = getRepairQuoteDecision(repair);
+    const amountText =
+      amounts.quoteAmount !== null
+        ? formatEuro(amounts.quoteAmount)
+        : quoteDecision === 'accepted'
+          ? 'Accettato'
+          : quoteDecision === 'rejected'
+            ? 'Rifiutato'
+            : '—';
 
-        <button
-          type="button"
-          {...(isDesktop ? { 'data-testid': `open-history-btn-${repair.id}` } : {})}
-          onClick={(e) => {
-            e.stopPropagation();
-            setHistoryModalRepairId(repair.id);
-          }}
-          aria-label={`Cronologia scheda ${repair.ticketNumber}`}
-          title={historyTooltip}
-          className="inline-flex h-7 w-fit shrink-0 items-center justify-center gap-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-800/60 px-2 text-[11px] font-semibold text-[var(--app-accent)] transition-colors hover:border-[var(--app-accent-soft-border)] hover:bg-[var(--app-accent-soft)] hover:text-[var(--app-accent-soft-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] whitespace-nowrap"
+    const decisionTitle =
+      quoteDecision === 'accepted'
+        ? `Preventivo accettato${amounts.quoteAmount !== null ? `: ${formatEuro(amounts.quoteAmount)}` : ''}`
+        : quoteDecision === 'rejected'
+          ? `Preventivo rifiutato${amounts.quoteAmount !== null ? `: ${formatEuro(amounts.quoteAmount)}` : ''}`
+          : amounts.quoteAmount !== null
+            ? `Preventivo: ${formatEuro(amounts.quoteAmount)}`
+            : 'Nessun preventivo inserito';
+
+    if (quoteDecision === 'accepted') {
+      return (
+        <span
+          data-testid={
+            compactDesktop ? `repair-quote-cell-${repair.id}` : `mobile-repair-quote-cell-${repair.id}`
+          }
+          data-quote-decision="accepted"
+          title={decisionTitle}
+          className={`inline-flex max-w-full items-center justify-end rounded-md border border-emerald-300 dark:border-emerald-700 bg-emerald-100 dark:bg-emerald-950/70 font-mono font-bold tabular-nums text-emerald-700 dark:text-emerald-300 break-words leading-tight ${
+            compactDesktop ? 'px-1.5 py-0.5 text-xs' : 'px-2 py-0.5 text-xs'
+          }`}
         >
-          <History className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>Cronologia</span>
-        </button>
+          {amountText}
+        </span>
+      );
+    }
 
-        {hasCustomerSignature && (
-          <button
-            type="button"
-            data-testid={`${prefix}signature-indicator-${repair.id}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              setDetailInitialTab(6);
-              onSelectSubTab('dettaglio', repair.id);
-            }}
-            aria-label={`Firma cliente acquisita nella scheda ${repair.ticketNumber}`}
-            title={getSignatureTooltip(repair)}
-            className="inline-flex h-7 w-fit shrink-0 items-center justify-center gap-1.5 rounded-md border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 px-2 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 transition-colors hover:bg-emerald-100 dark:hover:bg-emerald-900/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 whitespace-nowrap"
-          >
-            <Signature className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Firma</span>
-          </button>
-        )}
+    if (quoteDecision === 'rejected') {
+      return (
+        <span
+          data-testid={
+            compactDesktop ? `repair-quote-cell-${repair.id}` : `mobile-repair-quote-cell-${repair.id}`
+          }
+          data-quote-decision="rejected"
+          title={decisionTitle}
+          className={`inline-flex max-w-full items-center justify-end rounded-md border border-red-300 dark:border-red-700 bg-red-100 dark:bg-red-950/70 font-mono font-bold tabular-nums text-red-700 dark:text-red-300 break-words leading-tight ${
+            compactDesktop ? 'px-1.5 py-0.5 text-xs' : 'px-2 py-0.5 text-xs'
+          }`}
+        >
+          {amountText}
+        </span>
+      );
+    }
 
-        {hasAestheticDamage && (
-          <button
-            type="button"
-            data-testid={`${prefix}aesthetic-damage-indicator-${repair.id}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              setDetailInitialTab(3);
-              onSelectSubTab('dettaglio', repair.id);
-            }}
-            aria-label={`Segni o rotture riscontrate nella scheda ${repair.ticketNumber}`}
-            title={getAestheticDamageTooltip(repair)}
-            className="inline-flex h-7 w-fit shrink-0 items-center justify-center gap-1.5 rounded-md border border-orange-300 dark:border-orange-700 bg-orange-50 dark:bg-orange-950/50 px-2 text-[11px] font-semibold text-orange-600 dark:text-orange-400 transition-colors hover:bg-orange-100 dark:hover:bg-orange-900/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 whitespace-nowrap"
-          >
-            <CrackedDisplayIcon className="h-3.5 w-3.5 shrink-0" />
-            <span>Segni/Rotture</span>
-          </button>
-        )}
+    return (
+      <span
+        data-testid={
+          compactDesktop ? `repair-quote-cell-${repair.id}` : `mobile-repair-quote-cell-${repair.id}`
+        }
+        data-quote-decision="none"
+        title={decisionTitle}
+        className={`font-mono text-xs tabular-nums break-words leading-tight ${
+          amounts.quoteAmount !== null
+            ? 'font-semibold text-slate-800 dark:text-slate-200'
+            : 'text-slate-400 dark:text-slate-500'
+        }`}
+      >
+        {amountText}
+      </span>
+    );
+  };
 
-        {repair.courtesyDeviceDelivered && (
-          <button
-            type="button"
-            data-testid={`${prefix}courtesy-device-indicator-${repair.id}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              setDetailInitialTab(4);
-              onSelectSubTab('dettaglio', repair.id);
-            }}
-            aria-label={`Dispositivo di cortesia consegnato nella scheda ${repair.ticketNumber}`}
-            title={courtesyTooltip}
-            className="inline-flex h-7 w-fit shrink-0 items-center justify-center gap-1.5 rounded-md border border-red-300 dark:border-red-700 bg-red-50 dark:bg-red-950/50 px-2 text-[11px] font-semibold text-red-600 dark:text-red-400 transition-colors hover:bg-red-100 dark:hover:bg-red-900/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 whitespace-nowrap"
-          >
-            <Smartphone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Cortesia</span>
-          </button>
-        )}
+  const renderTotalToPayAmount = (repair: RepairTicket, compactDesktop = true) => {
+    const totalToPay = getRepairCalculatedTotalToPay(repair);
+    if (totalToPay === null) {
+      return (
+        <span
+          data-testid={
+            compactDesktop
+              ? `repair-total-to-pay-cell-${repair.id}`
+              : `mobile-repair-total-to-pay-cell-${repair.id}`
+          }
+          className="font-mono text-xs tabular-nums text-slate-400 dark:text-slate-500"
+        >
+          —
+        </span>
+      );
+    }
 
-        {hasAttachments && (
-          <button
-            type="button"
-            data-testid={`${prefix}attachments-indicator-${repair.id}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              setDetailInitialTab(7);
-              onSelectSubTab('dettaglio', repair.id);
-            }}
-            aria-label={`Allegati presenti nella scheda ${repair.ticketNumber}`}
-            title={
-              (repair.attachments?.length ?? 0) > 0 &&
-              Boolean((repair.attachmentNotes || '').trim())
-                ? `Allegati (${repair.attachments?.length}) e note presenti — apri riquadro 07`
-                : (repair.attachments?.length ?? 0) > 0
-                  ? `${repair.attachments?.length} ${(repair.attachments?.length ?? 0) === 1 ? 'allegato presente' : 'allegati presenti'} — apri riquadro 07`
-                  : 'Note allegati presenti — apri riquadro 07'
-            }
-            className="inline-flex h-7 w-fit shrink-0 items-center justify-center gap-1.5 rounded-md border border-[var(--app-accent-soft-border)] bg-[var(--app-accent-soft)] px-2 text-[11px] font-semibold text-[var(--app-accent-soft-text)] transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] whitespace-nowrap"
-          >
-            <Paperclip className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Allegati</span>
-            {(repair.attachments?.length ?? 0) > 0 && (
-              <span className="font-mono text-[10px] font-bold leading-none tabular-nums">
-                ({repair.attachments?.length})
-              </span>
-            )}
-          </button>
-        )}
-
-        {activeWarrantyLabels.length > 0 && (
-          <button
-            type="button"
-            data-testid={`${prefix}warranty-indicator-${repair.id}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              setDetailInitialTab(4);
-              onSelectSubTab('dettaglio', repair.id);
-            }}
-            aria-label={`Garanzia attiva nella scheda ${repair.ticketNumber}: ${activeWarrantyLabels.join(', ')}`}
-            title={`Garanzia attiva: ${activeWarrantyLabels.join(', ')} — apri riquadro 04`}
-            className="inline-flex h-7 w-fit shrink-0 items-center justify-center gap-1.5 rounded-md border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 px-2 text-[11px] font-semibold text-amber-700 dark:text-amber-300 transition-colors hover:bg-amber-100 dark:hover:bg-amber-900/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 whitespace-nowrap"
-          >
-            <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Garanzia</span>
-          </button>
-        )}
-      </div>
+    return (
+      <span
+        data-testid={
+          compactDesktop
+            ? `repair-total-to-pay-cell-${repair.id}`
+            : `mobile-repair-total-to-pay-cell-${repair.id}`
+        }
+        data-total-to-pay={String(totalToPay)}
+        title={`Totale da pagare: ${formatEuro(totalToPay)}`}
+        className="font-mono text-xs font-bold tabular-nums text-emerald-600 dark:text-emerald-400 whitespace-nowrap"
+      >
+        {formatEuro(totalToPay)}
+      </span>
     );
   };
 
   return (
     <div className="space-y-4">
+      {subTab !== 'accetta' &&
+        subTab !== 'veloce' &&
+        subTab !== 'dettaglio' &&
+        subTab !== 'impostazioni' &&
+        subTab !== 'clienti' && (
       <div
         data-testid="repairs-sticky-header"
         className={
           subTab === 'lista'
-            ? 'sticky top-16 z-20 -mx-4 -mt-4 space-y-2.5 border-b border-slate-200/80 dark:border-slate-800/80 bg-slate-50/95 dark:bg-slate-950/95 px-4 pt-4 pb-3 backdrop-blur-sm sm:-mx-6 sm:-mt-5 sm:px-6 sm:pt-5 lg:-mx-8 lg:px-8 no-print'
+            ? 'sticky top-[var(--app-topbar-h)] z-20 -mx-3 -mt-3 space-y-2.5 border-b border-slate-200/80 dark:border-slate-800/80 bg-slate-50/95 dark:bg-slate-950/95 px-3 pt-3 pb-2.5 backdrop-blur-sm sm:-mx-4 sm:-mt-3.5 sm:px-4 sm:pt-3.5 lg:-mx-5 lg:px-5 no-print'
             : 'no-print'
         }
       >
         {/* Row 1: Rapid Navigation Buttons + inline Search/Filter/Sort between Lista riparazioni and Impostazioni */}
         <div
-          className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2 lg:flex-nowrap no-print"
+          className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2 no-print"
           aria-label="Navigazione rapida e ricerca riparazioni"
         >
+          {subTab === 'lista' && onGoBack && (
+            <button
+              type="button"
+              data-testid="repairs-back-btn"
+              onClick={onGoBack}
+              title={backTargetLabel ? `Torna a ${backTargetLabel}` : 'Torna allo step precedente'}
+              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 dark:border-amber-700/80 bg-amber-50/80 dark:bg-amber-950/40 px-3 text-sm font-semibold text-amber-800 dark:text-amber-200 transition-colors hover:bg-amber-100/80 dark:hover:bg-amber-950/70 whitespace-nowrap"
+            >
+              <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Indietro</span>
+            </button>
+          )}
           {quickButtons
-            .filter((btn) => btn.id !== 'impostazioni')
+            .filter((btn) => !(subTab === 'lista' && btn.id === 'lista'))
             .map((btn) => {
               const Icon = btn.icon;
-              const active =
-                subTab === btn.id || (subTab === 'dettaglio' && btn.id === 'lista');
+              const active = subTab === btn.id;
               return (
                 <button
                   key={btn.id}
                   type="button"
+                  data-testid={btn.testId}
                   aria-current={active ? 'page' : undefined}
                   onClick={() => {
                     if (btn.id === 'accetta') {
-                      if (subTab !== 'accetta' || !selectedRepairId) {
-                        onStartNewAcceptance();
-                      }
+                      onStartNewAcceptance();
+                      return;
+                    }
+                    if (btn.id === 'veloce') {
+                      onSelectSubTab('veloce', null);
                       return;
                     }
                     if (btn.id === 'lista' && urgentOnlyFilter) {
@@ -1202,7 +1249,7 @@ export function RepairsWorkspace({
 
           {subTab === 'lista' && (
             <>
-              <div className="relative flex-1 min-w-[200px]">
+              <div className="relative flex-1 min-w-[10rem]">
                 <Search
                   className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
                   aria-hidden="true"
@@ -1253,33 +1300,14 @@ export function RepairsWorkspace({
               </button>
             </>
           )}
-
-          {quickButtons
-            .filter((btn) => btn.id === 'impostazioni')
-            .map((btn) => {
-              const Icon = btn.icon;
-              const active = subTab === btn.id;
-              return (
-                <button
-                  key={btn.id}
-                  type="button"
-                  aria-current={active ? 'page' : undefined}
-                  aria-label={btn.label}
-                  title={btn.label}
-                  onClick={() => onSelectSubTab(btn.id, null)}
-                  className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border text-sm font-semibold transition-colors ${
-                    active ? btn.activeClass : btn.inactiveClass
-                  }`}
-                >
-                  <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                </button>
-              );
-            })}
         </div>
 
         {subTab === 'lista' && (
-          /* Row 2: Customizable rapid status counters on the same horizontal row */
-          <div className="flex items-center gap-2 overflow-x-auto pb-0.5 no-print">
+          /* Row 2: Customizable rapid status counters that wrap onto additional rows without horizontal scrollbars */
+          <div
+            data-testid="repair-status-counters"
+            className="grid grid-cols-[repeat(auto-fit,minmax(min(170px,100%),1fr))] gap-2 no-print"
+          >
             {visibleStatuses.map((st) => {
               const count = statusCounts[st.id] ?? 0;
               const isSelected = statusFilter === st.id;
@@ -1287,6 +1315,7 @@ export function RepairsWorkspace({
                 <button
                   key={st.id}
                   type="button"
+                  data-testid={`status-counter-${st.id}`}
                   onClick={() => setStatusFilter(isSelected ? 'all' : st.id)}
                   style={
                     isSelected
@@ -1296,13 +1325,13 @@ export function RepairsWorkspace({
                         }
                       : undefined
                   }
-                  className={`flex min-w-fit flex-1 items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left transition-colors shrink-0 ${
+                  className={`flex min-w-0 items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left transition-colors ${
                     isSelected
                       ? ''
                       : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700'
                   }`}
                 >
-                  <div className="flex items-center gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
                     <span
                       className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
                       style={{
@@ -1312,12 +1341,12 @@ export function RepairsWorkspace({
                     >
                       <StatusIcon iconName={st.icon} className="h-3.5 w-3.5" />
                     </span>
-                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                    <span className="min-w-0 text-xs font-semibold leading-tight text-slate-800 dark:text-slate-200 break-words">
                       {st.label}
                     </span>
                   </div>
                   <span
-                    className="font-mono text-base font-bold tabular-nums"
+                    className="shrink-0 font-mono text-base font-bold tabular-nums"
                     style={{ color: st.color }}
                   >
                     {count}
@@ -1328,13 +1357,45 @@ export function RepairsWorkspace({
           </div>
         )}
       </div>
+      )}
 
       {/* Sub-view routing */}
+      {subTab === 'veloce' && (
+        <QuickRepairView
+          repair={selectedRepair}
+          focusImeiNonce={focusImeiNonce}
+          customers={customers}
+          spares={spares}
+          settings={settings}
+          operators={operators}
+          currentOperator={currentOperator}
+          onSaveRepair={onSaveRepair}
+          onSaveSettings={onSaveSettings}
+          onSavedTicketSelect={(saved) => onSelectSubTab('veloce', saved.id)}
+          onStatusChanged={showStatusChangeToast}
+          onOpenFullSheet={(repairId) => {
+            setDetailOpenNonce((n) => n + 1);
+            onSelectSubTab('dettaglio', repairId);
+          }}
+          onStartNewQuickRepair={() => onSelectSubTab('veloce', null)}
+          onBackToList={() => {
+            if (urgentOnlyFilter) {
+              onClearUrgentOnlyFilter?.();
+            }
+            onSelectSubTab('lista', null);
+          }}
+        />
+      )}
+
       {(subTab === 'accetta' || subTab === 'dettaglio') && (
         <RepairDetailView
           repair={selectedRepair}
+          allRepairs={repairs}
           customers={customers}
           isNewAcceptanceMode={subTab === 'accetta'}
+          initialTab={subTab === 'accetta' ? 1 : 7}
+          navigationNonce={detailOpenNonce}
+          focusImeiNonce={focusImeiNonce}
           isReserving={isReservingRepair}
           reserveError={reserveRepairError}
           settings={settings}
@@ -1343,22 +1404,23 @@ export function RepairsWorkspace({
           currentOperator={currentOperator}
           spares={spares}
           onSaveSpare={onSaveSpare}
-          initialTab={subTab === 'dettaglio' ? detailInitialTab : undefined}
           onSaveRepair={onSaveRepair}
+          onStatusChanged={showStatusChangeToast}
           onSaveSettings={onSaveSettings}
           onSaveStateChange={onSaveStateChange}
           onRetryReserve={onRetryReserve}
           onStartNewAcceptance={() => {
-            setDetailInitialTab(undefined);
             onStartNewAcceptance();
           }}
           onDeleteRepair={onDeleteRepair}
           onDuplicateRepair={onDuplicateRepair}
-          onMultiAcceptance={onMultiAcceptance}
+          onOpenRepair={(targetRepairId) => {
+            setDetailOpenNonce((n) => n + 1);
+            onSelectSubTab('dettaglio', targetRepairId);
+          }}
           onSearchByImei={(imei) => {
             const clean = imei.trim();
             if (!clean) return;
-            setDetailInitialTab(undefined);
             setSearchQuery(clean);
             setStatusFilter('all');
             onClearUrgentOnlyFilter?.();
@@ -1366,9 +1428,19 @@ export function RepairsWorkspace({
           }}
           onIncompleteAcceptanceChange={onIncompleteAcceptanceChange}
           highlightMissingTrigger={highlightMissingTrigger}
-          onBack={() => {
-            setDetailInitialTab(undefined);
+          backTargetLabel={backTargetLabel}
+          onOpenRepairList={() => {
+            if (urgentOnlyFilter) {
+              onClearUrgentOnlyFilter?.();
+            }
             onSelectSubTab('lista', null);
+          }}
+          onBack={() => {
+            if (onGoBack) {
+              onGoBack();
+            } else {
+              onSelectSubTab('lista', null);
+            }
           }}
         />
       )}
@@ -1381,6 +1453,8 @@ export function RepairsWorkspace({
           initialStatusFilter="da_ordinare"
           onSaveSpare={onSaveSpare}
           onDeleteSpare={onDeleteSpare}
+          onGoBack={onGoBack}
+          backTargetLabel={backTargetLabel}
         />
       )}
 
@@ -1393,14 +1467,14 @@ export function RepairsWorkspace({
           onSaveCustomer={onSaveCustomer}
           onDeleteCustomer={onDeleteCustomer}
           onClearAllCustomers={onClearAllCustomers}
+          onGoBack={onGoBack}
+          backTargetLabel={backTargetLabel}
+          externalSearchQuery={externalCustomerSearchQuery}
+          externalSearchNonce={externalCustomerSearchNonce}
           onStartRepairForCustomer={(cust) => {
             onStartNewAcceptance(cust);
           }}
         />
-      )}
-
-      {subTab === 'impostazioni' && (
-        <SettingsView settings={settings} onSaveSettings={onSaveSettings} />
       )}
 
       {subTab === 'lista' && (
@@ -1424,159 +1498,287 @@ export function RepairsWorkspace({
             </div>
           )}
 
-          {/* Mobile Card List (md:hidden) */}
-          <div className="space-y-3 md:hidden">
-            {filteredRepairs.length === 0 ? (
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-10 text-center">
-                <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
-                  Nessuna scheda riparazione trovata
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchQuery('');
-                    setStatusFilter('all');
-                    onClearUrgentOnlyFilter?.();
-                  }}
-                  className="mt-3 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-                >
-                  Ripristina filtri
-                </button>
-              </div>
-            ) : (
-              filteredRepairs.map((repair) => {
-                const amounts = getRepairListAmounts(repair);
-                const customerFullName =
-                  `${repair.customerLastName} ${repair.customerFirstName}`.trim() || '—';
-                const pattern = sanitizeUnlockPattern(repair.unlockPattern);
-                const recentHistory = getStatusAndCommunicationHistory(repair);
-                return (
-                  <div
-                    key={repair.id}
-                    role="button"
-                    tabIndex={0}
-                    data-repair-card={repair.id}
-                    aria-label={`Apri scheda ${repair.ticketNumber} di ${customerFullName}`}
-                    onClick={(e) => {
-                      const target = e.target as HTMLElement | null;
-                      if (
-                        target?.closest(
-                          'button, a, input, select, textarea, [role="menu"], [role="menuitemradio"]'
-                        )
-                      ) {
-                        return;
-                      }
-                      onSelectSubTab('dettaglio', repair.id);
+          <div data-repairs-list-scope="true">
+            {/* Mobile Card List (md:hidden) matching exact 17-column fields & actions */}
+            <div className="space-y-3 md:hidden">
+              {filteredRepairs.length === 0 ? (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-10 text-center">
+                  <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                    Nessuna scheda riparazione trovata
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setStatusFilter('all');
+                      onClearUrgentOnlyFilter?.();
                     }}
-                    onKeyDown={(e) => {
-                      if (e.target !== e.currentTarget) return;
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        onSelectSubTab('dettaglio', repair.id);
-                      }
-                    }}
-                    className="group/card cursor-pointer rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3 transition-colors hover:border-[var(--app-accent)] hover:bg-[var(--app-accent-soft)]/70 active:bg-[var(--app-accent-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
+                    className="mt-3 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex flex-col items-start gap-0.5">
-                        <span className="font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100 transition-colors group-hover/card:text-[var(--app-accent)]">
-                          {repair.ticketNumber}
-                        </span>
-                        <span className="mt-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                          Data accettazione
-                        </span>
-                        <span className="font-mono text-xs font-medium tabular-nums text-slate-800 dark:text-slate-200">
-                          {new Date(repair.createdAt).toLocaleDateString('it-IT', { timeZone: 'Europe/Rome' })}
-                        </span>
-                        <span className="mt-1 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                          Consegna prevista
-                        </span>
-                        <div>{renderEstimatedDeliveryBadge(repair)}</div>
-                      </div>
-                    </div>
-
-                    <div className="space-y-1 border-t border-slate-100 dark:border-slate-800 pt-2.5">
-                      <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                        {customerFullName}
-                      </p>
-                      <p className="font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400">
-                        {repair.customerPhone || '—'}
-                      </p>
-                      <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                        {[repair.deviceType, repair.brand, repair.model].filter(Boolean).join(' · ') || '—'}
-                      </p>
-                      <div className="flex items-center gap-1.5">
-                        <p className="font-mono text-xs font-bold text-black dark:text-white break-all">
-                          IMEI/Seriale: {repair.imeiOrSerial || '—'}
-                        </p>
-                        {renderImeiSearchButton(repair, false)}
-                      </div>
-                      {repair.reportedIssue && (
-                        <p className="line-clamp-2 text-xs text-red-600 dark:text-red-400">
-                          {repair.reportedIssue}
-                        </p>
-                      )}
-                    </div>
-
-                    {(repair.unlockCodePrivacy || repair.unlockCode || pattern.length > 0) && (
-                      <div className="flex items-center gap-3 border-t border-slate-100 dark:border-slate-800 pt-2.5 text-xs">
-                        <div>
-                          <span className="text-[11px] text-slate-500 dark:text-slate-400">PIN: </span>
-                          {repair.unlockCodePrivacy ? (
-                            <span className="rounded border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
-                              Privacy
-                            </span>
-                          ) : (
-                            <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
-                              {repair.unlockCode || '—'}
+                    Ripristina filtri
+                  </button>
+                </div>
+              ) : (
+                filteredRepairs.map((repair) => {
+                  const customerFullName =
+                    `${repair.customerLastName} ${repair.customerFirstName}`.trim() || '—';
+                  const secondaryPhone = getSecondaryPhone(repair);
+                  const mobileMenuRepairId = `mobile:${repair.id}`;
+                  const statusColor = getRepairStatusColor(repair.statusId);
+                  const mobileDividerStyle = { borderColor: `${statusColor}28` };
+                  return (
+                    <div
+                      key={repair.id}
+                      role="button"
+                      tabIndex={0}
+                      data-repair-card={repair.id}
+                      data-status-color={statusColor}
+                      data-preserve-surface="true"
+                      aria-label={`Apri scheda ${repair.ticketNumber} di ${customerFullName}`}
+                      onClick={(e) => {
+                        const target = e.target as HTMLElement | null;
+                        if (
+                          target?.closest(
+                            'button, a, input, select, textarea, [role="menu"], [role="menuitemradio"]'
+                          )
+                        ) {
+                          return;
+                        }
+                        openRepairSummary(repair);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          openRepairSummary(repair);
+                        }
+                      }}
+                      style={{
+                        borderColor: `${statusColor}55`,
+                        backgroundImage: `linear-gradient(${statusColor}24, ${statusColor}24)`,
+                      }}
+                      className="group/card cursor-pointer rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5 transition-colors hover:bg-slate-100/90 dark:hover:bg-slate-800/70 active:bg-slate-200/70 dark:active:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
+                    >
+                      {/* Gruppo 1 impilato: N. scheda, Data accettazione, Consegna prevista */}
+                      <div className="flex flex-col gap-1">
+                        <div
+                          data-repair-text-group="ticket-number"
+                          className="flex flex-wrap items-center gap-1.5"
+                        >
+                          <span className="font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                            {repair.ticketNumber}
+                          </span>
+                          {repair.quickRepair && (
+                            <span className="inline-flex items-center gap-0.5 rounded border border-amber-200 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/50 px-1 py-0.25 text-[10px] font-bold leading-tight text-amber-700 dark:text-amber-300">
+                              <Zap className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                              <span>Veloce</span>
                             </span>
                           )}
                         </div>
-                        {pattern.length > 0 && <UnlockPatternThumbnail value={pattern} size={46} />}
-                      </div>
-                    )}
-
-                    <div className="border-t border-slate-100 dark:border-slate-800 pt-2.5">
-                      {renderStatusAndCommunicationsBar(repair, recentHistory, 'mobile')}
-                    </div>
-
-                    <div className="flex items-end justify-between gap-2 border-t border-slate-100 dark:border-slate-800 pt-2.5">
-                      <div className="space-y-0.5 font-mono text-xs tabular-nums">
-                        <div className="text-slate-500 dark:text-slate-400">
-                          Prev: {amounts.quoteAmount !== null ? formatEuro(amounts.quoteAmount) : '—'} · Acc:{' '}
-                          {formatEuro(amounts.depositAmount)}
+                        <span
+                          data-repair-text-group="acceptance-date"
+                          className="font-mono text-xs tabular-nums text-slate-600 dark:text-slate-400"
+                          title={`Accettazione: ${formatAcceptanceDateTime(repair.createdAt)}`}
+                        >
+                          Acc. {formatSafeItalianDate(repair.createdAt)}
+                        </span>
+                        <div
+                          data-repair-text-group="delivery-date"
+                          className="flex flex-wrap items-center gap-1.5 text-xs"
+                        >
+                          {renderEstimatedDeliveryBadge(repair)}
+                          {repair.estimatedDeliveryTime && (
+                            <span className="font-mono text-[0.6875rem] font-semibold tabular-nums text-slate-600 dark:text-slate-300">
+                              ore {repair.estimatedDeliveryTime}
+                            </span>
+                          )}
                         </div>
-                        <div className="font-bold text-slate-900 dark:text-slate-100">
-                          Da pagare: {formatEuro(amounts.amountDue)}
+                        <div
+                          data-repair-text-group="status-badge"
+                          className="mt-0.5 max-w-full"
+                        >
+                          <QuickStatusBadgeMenu
+                            repairId={mobileMenuRepairId}
+                            ticketNumber={repair.ticketNumber}
+                            currentStatusId={repair.statusId}
+                            statuses={settings.statuses}
+                            isOpen={openStatusMenuRepairId === mobileMenuRepairId}
+                            isUpdating={updatingStatusRepairId === repair.id}
+                            onToggleOpen={setOpenStatusMenuRepairId}
+                            onSelectStatus={(nextStatus) =>
+                              void handleQuickStatusChange(repair, nextStatus)
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      {/* Gruppi 2 e 3 impilati: Cliente/Cellulare/Tel.2 e Dispositivo/Marca/Modello */}
+                      <div
+                        style={mobileDividerStyle}
+                        className="grid grid-cols-2 gap-x-3 gap-y-1.5 border-t pt-2.5 text-xs"
+                      >
+                        <div className="flex flex-col gap-0.5 min-w-0">
+                          <span className="text-[0.625rem] font-semibold uppercase tracking-wide text-slate-400">
+                            Cliente
+                          </span>
+                          <p
+                            data-repair-text-group="customer-name"
+                            className="font-semibold text-slate-900 dark:text-slate-100 leading-tight break-words"
+                          >
+                            {customerFullName}
+                          </p>
+                          <p
+                            data-repair-text-group="customer-phone"
+                            className="font-mono tabular-nums text-slate-700 dark:text-slate-300 leading-tight break-words"
+                          >
+                            {repair.customerPhone || '—'}
+                          </p>
+                          {secondaryPhone && (
+                            <p
+                              data-repair-text-group="customer-phone2"
+                              className="font-mono text-[0.6875rem] tabular-nums text-slate-500 dark:text-slate-400 leading-tight break-words"
+                              title="Telefono 2"
+                            >
+                              Tel. 2: {secondaryPhone}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex flex-col gap-0.5 min-w-0">
+                          <span className="text-[0.625rem] font-semibold uppercase tracking-wide text-slate-400">
+                            Dispositivo
+                          </span>
+                          <p
+                            data-repair-text-group="device-type"
+                            className="text-[0.6875rem] font-semibold uppercase tracking-tight text-[var(--app-accent)] leading-tight break-words"
+                          >
+                            {repair.deviceType || '—'}
+                          </p>
+                          <p
+                            data-repair-text-group="device-brand"
+                            className="font-bold text-slate-900 dark:text-slate-100 leading-tight break-words"
+                          >
+                            {repair.brand || '—'}
+                          </p>
+                          <p
+                            data-repair-text-group="device-model"
+                            className="font-medium text-slate-700 dark:text-slate-300 leading-tight break-words"
+                          >
+                            {repair.model || '—'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div
+                        style={mobileDividerStyle}
+                        className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[0.625rem] font-semibold uppercase tracking-wide text-slate-400">
+                            PIN/Segno:
+                          </span>
+                          <span data-repair-text-group="unlock-badge">
+                            {renderUnlockIndicator(repair, false)}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[0.625rem] font-semibold uppercase tracking-wide text-slate-400">
+                              Preventivo:
+                            </span>
+                            <span data-repair-text-group="quote-amount">
+                              {renderQuoteAmountBadge(repair, false)}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[0.625rem] font-semibold uppercase tracking-wide text-slate-400">
+                              Da pagare:
+                            </span>
+                            <span data-repair-text-group="total-to-pay">
+                              {renderTotalToPayAmount(repair, false)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div
+                        style={mobileDividerStyle}
+                        className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5"
+                      >
+                        <div
+                          data-repair-text-group="info-badges"
+                          className="flex flex-wrap items-center gap-1.5"
+                        >
+                          {renderRepairInfoBadges(repair, false)}
+                        </div>
+                        <div
+                          data-repair-text-group="action-buttons"
+                          className="inline-flex w-fit flex-col gap-1"
+                        >
+                          {renderSollecitaButton(repair, false)}
+                          {renderConsegnaButton(repair, false)}
+                          {renderDuplicateRepairButton(repair, false)}
+                          {renderDeleteRepairButton(repair, false)}
                         </div>
                       </div>
                     </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
+                  );
+                })
+              )}
+            </div>
 
-          {/* Desktop 5-Column Repairs Table with Centered Full-Width Status & Communications Row Below */}
-          <div className="hidden md:block overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-            <div className="overflow-x-auto">
+            {/* Desktop 8-Column Repairs Table (font scales with global Dimensione caratteri) */}
+            <div
+              data-testid="repairs-list-table-wrapper"
+              className="hidden md:block overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs"
+            >
               <table
-                data-testid="repairs-stacked-table"
-                className="w-full border-collapse text-left text-[13px]"
+                data-testid="repairs-list-table"
+                className="w-full min-w-[64rem] table-fixed border-collapse text-left text-xs"
               >
+                <colgroup>
+                  <col className="w-[17.5%]" />
+                  <col className="w-[19.0%]" />
+                  <col className="w-[18.0%]" />
+                  <col className="w-[6.5%]" />
+                  <col className="w-[7.5%]" />
+                  <col className="w-[7.5%]" />
+                  <col className="w-[16.0%]" />
+                  <col className="w-[8.0%]" />
+                </colgroup>
                 <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/70 text-xs font-semibold text-slate-600 dark:text-slate-300">
-                    <th className="px-3 py-2.5 whitespace-nowrap">Scheda e Date</th>
-                    <th className="px-3 py-2.5 whitespace-nowrap">Cliente</th>
-                    <th className="px-3 py-2.5 whitespace-nowrap">Dispositivo e Guasto</th>
-                    <th className="px-3 py-2.5 whitespace-nowrap">PIN / Segno</th>
-                    <th className="px-3 py-2.5 whitespace-nowrap">Importi</th>
+                  <tr
+                    data-repair-text-group="table-header"
+                    className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/80 text-[0.625rem] font-bold uppercase tracking-tight leading-[1.2] text-slate-600 dark:text-slate-300"
+                  >
+                    <th className="px-2 py-2 align-bottom">
+                      <div>N. scheda</div>
+                      <div className="text-[0.5625rem] font-semibold text-slate-400 dark:text-slate-500">
+                        Accettazione · Consegna · Stato
+                      </div>
+                    </th>
+                    <th className="px-2 py-2 align-bottom">
+                      <div>Cliente</div>
+                      <div className="text-[0.5625rem] font-semibold text-slate-400 dark:text-slate-500">
+                        Cellulare · Telefono 2
+                      </div>
+                    </th>
+                    <th className="px-2 py-2 align-bottom">
+                      <div>Dispositivo</div>
+                      <div className="text-[0.5625rem] font-semibold text-slate-400 dark:text-slate-500">
+                        Marca · Modello
+                      </div>
+                    </th>
+                    <th className="px-1 py-2 align-bottom text-center">PIN / Segno</th>
+                    <th className="px-1.5 py-2 align-bottom text-right">Preventivo</th>
+                    <th className="px-1.5 py-2 align-bottom text-right">Da pagare</th>
+                    <th className="px-1.5 py-2 align-bottom text-center">Info</th>
+                    <th className="px-1 py-2 align-bottom text-center">Azioni</th>
                   </tr>
                 </thead>
-                {filteredRepairs.length === 0 ? (
-                  <tbody>
+                <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800">
+                  {filteredRepairs.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="px-4 py-12 text-center">
+                      <td colSpan={8} className="px-4 py-12 text-center">
                         <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
                           Nessuna scheda riparazione trovata
                         </p>
@@ -1596,215 +1798,222 @@ export function RepairsWorkspace({
                         </button>
                       </td>
                     </tr>
-                  </tbody>
-                ) : (
-                  filteredRepairs.map((repair) => {
-                    const customerFullName =
-                      `${repair.customerLastName} ${repair.customerFirstName}`.trim() || '—';
-                    const pattern = sanitizeUnlockPattern(repair.unlockPattern);
-                    const amounts = getRepairListAmounts(repair);
-                    const historyEntries = getStatusAndCommunicationHistory(repair);
+                  ) : (
+                    filteredRepairs.map((repair) => {
+                      const customerFullName =
+                        `${repair.customerLastName} ${repair.customerFirstName}`.trim() || '—';
+                      const secondaryPhone = getSecondaryPhone(repair);
+                      const desktopMenuRepairId = `desktop:${repair.id}`;
+                      const statusColor = getRepairStatusColor(repair.statusId);
 
-                    const handleRowClick = (e: ReactMouseEvent<HTMLElement>) => {
-                      const target = e.target as HTMLElement | null;
-                      if (
-                        target?.closest(
-                          'button, a, input, select, textarea, [role="menu"], [role="menuitemradio"]'
-                        )
-                      ) {
-                        return;
-                      }
-                      onSelectSubTab('dettaglio', repair.id);
-                    };
+                      const handleRowClick = (e: ReactMouseEvent<HTMLElement>) => {
+                        const target = e.target as HTMLElement | null;
+                        if (
+                          target?.closest(
+                            'button, a, input, select, textarea, [role="menu"], [role="menuitemradio"]'
+                          )
+                        ) {
+                          return;
+                        }
+                        openRepairSummary(repair);
+                      };
 
-                    return (
-                      <tbody
-                        key={repair.id}
-                        className="group/row border-b border-slate-200 dark:border-slate-800 last:border-b-0 transition-colors hover:bg-[var(--app-accent-soft)] focus-within:bg-[var(--app-accent-soft)]/60"
-                      >
+                      return (
                         <tr
+                          key={repair.id}
                           tabIndex={0}
                           role="button"
                           data-repair-row={repair.id}
+                          data-status-color={statusColor}
+                          data-preserve-surface="true"
                           aria-label={`Apri scheda ${repair.ticketNumber} di ${customerFullName}`}
                           onClick={handleRowClick}
                           onKeyDown={(e) => {
                             if (e.target !== e.currentTarget) return;
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault();
-                              onSelectSubTab('dettaglio', repair.id);
+                              openRepairSummary(repair);
                             }
                           }}
-                          className="cursor-pointer focus-visible:outline-none active:bg-[var(--app-accent)]/15"
+                          style={{
+                            backgroundImage: `linear-gradient(${statusColor}24, ${statusColor}24)`,
+                          }}
+                          className="group/row cursor-pointer bg-white dark:bg-slate-900 transition-colors hover:bg-slate-100 dark:hover:bg-slate-800/70 focus-visible:bg-slate-100 dark:focus-visible:bg-slate-800/70 focus-visible:outline-none active:bg-slate-200/70 dark:active:bg-slate-800"
                         >
-                          {/* Colonna 1: 5 righe chiare - numero riparazione, etichetta/valore data accettazione, etichetta/valore consegna prevista */}
-                          <td className="align-top border-l-[3px] border-l-transparent px-3 pt-3 pb-2 min-w-[155px] transition-colors group-hover/row:border-l-[var(--app-accent)] group-focus-within/row:border-l-[var(--app-accent)]">
-                            <div
-                              data-testid={`scheda-date-col-${repair.id}`}
-                              className="flex flex-col items-start leading-tight"
-                            >
-                              <span
-                                data-scheda-row="1"
-                                className="font-mono text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100 transition-colors group-hover/row:text-[var(--app-accent)]"
-                              >
-                                {repair.ticketNumber}
-                              </span>
-                              <span
-                                data-scheda-row="2"
-                                className="mt-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400"
-                              >
-                                Data accettazione
-                              </span>
-                              <span
-                                data-scheda-row="3"
-                                className="mt-0.5 font-mono text-xs font-medium tabular-nums text-slate-800 dark:text-slate-200"
-                                title={`Accettazione: ${formatAcceptanceDateTime(repair.createdAt)}`}
-                              >
-                                {new Date(repair.createdAt).toLocaleDateString('it-IT', {
-                                  timeZone: 'Europe/Rome',
-                                })}
-                              </span>
-                              <span
-                                data-scheda-row="4"
-                                className="mt-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400"
-                              >
-                                Consegna prevista
-                              </span>
-                              <div data-scheda-row="5" className="mt-0.5">
-                                {renderEstimatedDeliveryBadge(repair)}
-                              </div>
-                            </div>
-                          </td>
-
-                          {/* Colonna 2: cognome e nome cliente, numero di cellulare */}
-                          <td className="align-top px-3 pt-3 pb-2 min-w-[160px]">
+                          {/* 1. Numero scheda + Data accettazione + Consegna prevista + Cambia stato */}
+                          <td
+                            style={{ borderLeftColor: statusColor }}
+                            className="border-l-[3px] px-2 py-2 align-middle transition-colors"
+                          >
                             <div className="flex flex-col items-start gap-1">
-                              <span className="font-semibold text-slate-900 dark:text-slate-100 leading-snug break-words">
-                                {customerFullName}
-                              </span>
-                              <span className="font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300">
-                                {repair.customerPhone || '—'}
-                              </span>
-                              {repair.customerPhone2 && (
-                                <span className="font-mono text-[11px] tabular-nums text-slate-400 dark:text-slate-500">
-                                  {repair.customerPhone2}
-                                </span>
-                              )}
-                            </div>
-                          </td>
-
-                          {/* Colonna 3: dispositivo, marca, modello, IMEI/seriale, guasto */}
-                          <td className="align-top px-3 pt-3 pb-2 min-w-[220px]">
-                            <div className="flex flex-col items-start gap-0.5">
-                              <span className="text-[11px] font-semibold uppercase tracking-wide text-[var(--app-accent)]">
-                                {repair.deviceType || 'Dispositivo n.d.'}
-                              </span>
-                              <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                                {repair.brand || '—'}
-                              </span>
-                              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                                {repair.model || '—'}
-                              </span>
-                              <div className="mt-0.5 flex items-center gap-1.5">
-                                <span
-                                  title={
-                                    repair.imeiOrSerial
-                                      ? `IMEI / Seriale: ${repair.imeiOrSerial}`
-                                      : 'IMEI / Seriale non inserito'
-                                  }
-                                  className="font-mono text-[11px] font-bold text-black dark:text-white break-all"
-                                >
-                                  IMEI/Seriale: {repair.imeiOrSerial || '—'}
-                                </span>
-                                {renderImeiSearchButton(repair, true)}
-                              </div>
-                              <span
-                                title={repair.reportedIssue || undefined}
-                                className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-red-600 dark:text-red-400"
+                              <div
+                                data-repair-text-group="ticket-number"
+                                className="flex flex-wrap items-center gap-1"
                               >
-                                {repair.reportedIssue || '—'}
-                              </span>
-                            </div>
-                          </td>
-
-                          {/* Colonna 4: PIN e segno di sblocco (immagine) */}
-                          <td className="align-top px-3 pt-3 pb-2 min-w-[115px]">
-                            <div className="flex flex-col items-start gap-1.5">
-                              <div className="text-xs">
-                                <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">
-                                  PIN:{' '}
+                                <span className="font-mono text-xs font-bold tabular-nums leading-tight break-words text-slate-900 dark:text-slate-100">
+                                  {repair.ticketNumber}
                                 </span>
-                                {repair.unlockCodePrivacy ? (
+                                {repair.quickRepair && (
                                   <span
-                                    title="Il cliente non ha fornito il codice di sblocco per privacy"
-                                    className="inline-flex rounded border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300"
+                                    data-testid={`repair-quick-badge-${repair.id}`}
+                                    className="inline-flex items-center gap-0.5 rounded border border-amber-200 dark:border-amber-800/80 bg-amber-50 dark:bg-amber-950/50 px-1 py-0.25 text-[10px] font-bold leading-tight text-amber-700 dark:text-amber-300"
                                   >
-                                    Privacy
-                                  </span>
-                                ) : (
-                                  <span className="font-mono font-semibold text-slate-800 dark:text-slate-100 break-all">
-                                    {repair.unlockCode || '—'}
+                                    <Zap className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                                    <span>Veloce</span>
                                   </span>
                                 )}
                               </div>
-                              {pattern.length > 0 ? (
-                                <UnlockPatternThumbnail value={pattern} size={56} />
-                              ) : (
-                                <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                                  Segno: —
+                              <span
+                                data-repair-text-group="acceptance-date"
+                                className="font-mono text-[0.6875rem] tabular-nums leading-tight whitespace-nowrap text-slate-600 dark:text-slate-400"
+                                title={`Accettazione: ${formatAcceptanceDateTime(repair.createdAt)}`}
+                              >
+                                Acc. {formatSafeItalianDate(repair.createdAt)}
+                              </span>
+                              <div
+                                data-repair-text-group="delivery-date"
+                                className="flex flex-wrap items-center gap-1 leading-tight"
+                              >
+                                {renderEstimatedDeliveryBadge(repair, undefined, true)}
+                                {repair.estimatedDeliveryTime && (
+                                  <span className="font-mono text-[0.625rem] font-semibold tabular-nums text-slate-600 dark:text-slate-300">
+                                    ore {repair.estimatedDeliveryTime}
+                                  </span>
+                                )}
+                              </div>
+                              <div
+                                data-repair-text-group="status-badge"
+                                className="mt-0.5 max-w-full"
+                              >
+                                <QuickStatusBadgeMenu
+                                  repairId={desktopMenuRepairId}
+                                  ticketNumber={repair.ticketNumber}
+                                  currentStatusId={repair.statusId}
+                                  statuses={settings.statuses}
+                                  size="xs"
+                                  isOpen={openStatusMenuRepairId === desktopMenuRepairId}
+                                  isUpdating={updatingStatusRepairId === repair.id}
+                                  triggerTestId={`status-menu-btn-${repair.id}`}
+                                  onToggleOpen={setOpenStatusMenuRepairId}
+                                  onSelectStatus={(nextStatus) =>
+                                    void handleQuickStatusChange(repair, nextStatus)
+                                  }
+                                />
+                              </div>
+                            </div>
+                          </td>
+
+                          {/* 2. Cliente + Cellulare + Telefono 2 */}
+                          <td className="px-2 py-2 align-middle">
+                            <div className="flex flex-col gap-0.5">
+                              <span
+                                data-repair-text-group="customer-name"
+                                className="text-xs font-semibold leading-tight break-words text-slate-900 dark:text-slate-100"
+                                title={customerFullName}
+                              >
+                                {customerFullName}
+                              </span>
+                              <span
+                                data-repair-text-group="customer-phone"
+                                className="font-mono text-xs tabular-nums leading-tight break-words text-slate-700 dark:text-slate-300"
+                              >
+                                {repair.customerPhone || '—'}
+                              </span>
+                              {secondaryPhone && (
+                                <span
+                                  data-repair-text-group="customer-phone2"
+                                  className="font-mono text-[0.6875rem] tabular-nums leading-tight break-words text-slate-500 dark:text-slate-400"
+                                  title="Telefono 2"
+                                >
+                                  Tel. 2: {secondaryPhone}
                                 </span>
                               )}
                             </div>
                           </td>
 
-                          {/* Colonna 5: importo preventivo, importo acconto, importo da pagare */}
-                          <td className="align-top px-3 pt-3 pb-2 min-w-[165px]">
-                            <div className="flex flex-col gap-1 text-xs">
-                              <div className="flex items-baseline justify-between gap-2">
-                                <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                                  Preventivo:
+                          {/* 4. Dispositivo + Marca + Modello */}
+                          <td className="px-2 py-2 align-middle">
+                            <div className="flex flex-col gap-0.5 leading-tight">
+                              {repair.deviceType ? (
+                                <span
+                                  data-repair-text-group="device-type"
+                                  className="text-[0.6875rem] font-semibold uppercase tracking-tight break-words text-[var(--app-accent)]"
+                                >
+                                  {repair.deviceType}
                                 </span>
-                                <span className="font-mono font-medium tabular-nums text-slate-700 dark:text-slate-300">
-                                  {amounts.quoteAmount !== null
-                                    ? formatEuro(amounts.quoteAmount)
-                                    : '—'}
+                              ) : (
+                                <span
+                                  data-repair-text-group="device-type"
+                                  className="text-slate-400 dark:text-slate-500"
+                                >
+                                  —
                                 </span>
-                              </div>
-                              <div className="flex items-baseline justify-between gap-2">
-                                <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                                  Acconto:
-                                </span>
-                                <span className="font-mono font-medium tabular-nums text-slate-700 dark:text-slate-300">
-                                  {formatEuro(amounts.depositAmount)}
-                                </span>
-                              </div>
-                              <div className="flex items-baseline justify-between gap-2 border-t border-slate-100 dark:border-slate-800 pt-1">
-                                <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
-                                  Da pagare:
-                                </span>
-                                <span className="font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                                  {formatEuro(amounts.amountDue)}
-                                </span>
-                              </div>
+                              )}
+                              <span
+                                data-repair-text-group="device-brand"
+                                className="text-xs font-bold break-words text-slate-900 dark:text-slate-100"
+                              >
+                                {repair.brand || '—'}
+                              </span>
+                              <span
+                                data-repair-text-group="device-model"
+                                className="text-xs font-medium break-words text-slate-700 dark:text-slate-300"
+                                title={repair.model || undefined}
+                              >
+                                {repair.model || '—'}
+                              </span>
                             </div>
                           </td>
-                        </tr>
 
-                        {/* Rigo unico centrato sotto al guasto: Stato e Comunicazioni */}
-                        <tr onClick={handleRowClick} className="cursor-pointer">
+                          {/* 5. PIN / Segno (verde se usata, grigio se vuota) */}
                           <td
-                            colSpan={5}
-                            className="border-l-[3px] border-l-transparent px-3 pt-1 pb-2.5 transition-colors group-hover/row:border-l-[var(--app-accent)] group-focus-within/row:border-l-[var(--app-accent)]"
+                            data-repair-text-group="unlock-badge"
+                            className="px-1 py-2 align-middle text-center"
                           >
-                            <div className="border-t border-slate-100 dark:border-slate-800/80 pt-2">
-                              {renderStatusAndCommunicationsBar(repair, historyEntries, 'desktop')}
+                            {renderUnlockIndicator(repair, true)}
+                          </td>
+
+                          {/* 6. Preventivo (importo verde se accettato, rosso se rifiutato) */}
+                          <td
+                            data-repair-text-group="quote-amount"
+                            className="px-1.5 py-2 align-middle text-right whitespace-nowrap"
+                          >
+                            {renderQuoteAmountBadge(repair, true)}
+                          </td>
+
+                          {/* 7. Da pagare (solo totale calcolato dal campo Totale da pagare in Riquadro 4, grassetto verde) */}
+                          <td
+                            data-repair-text-group="total-to-pay"
+                            className="px-1.5 py-2 align-middle text-right whitespace-nowrap"
+                          >
+                            {renderTotalToPayAmount(repair, true)}
+                          </td>
+
+                          {/* 8. Info (etichette testuali dei flag attivi impilate max 3 per colonna) */}
+                          <td
+                            data-repair-text-group="info-badges"
+                            className="px-1 py-2 align-middle text-center"
+                          >
+                            {renderRepairInfoBadges(repair, true)}
+                          </td>
+
+                          {/* 14. Azioni (Sollecita, Consegna, Duplica, Elimina impilati in un'unica colonna con testo) */}
+                          <td
+                            data-repair-text-group="action-buttons"
+                            className="px-1 py-1.5 align-middle text-center"
+                          >
+                            <div className="inline-flex w-fit flex-col gap-1">
+                              {renderSollecitaButton(repair, true)}
+                              {renderConsegnaButton(repair, true)}
+                              {renderDuplicateRepairButton(repair, true)}
+                              {renderDeleteRepairButton(repair, true)}
                             </div>
                           </td>
                         </tr>
-                      </tbody>
-                    );
-                  })
-                )}
+                      );
+                    })
+                  )}
+                </tbody>
               </table>
             </div>
           </div>
@@ -1816,6 +2025,7 @@ export function RepairsWorkspace({
         <div
           role="status"
           aria-live="polite"
+          data-testid="status-toast"
           onMouseEnter={() => setToastHovered(true)}
           onMouseLeave={() => setToastHovered(false)}
           className={`fixed right-4 bottom-4 z-50 w-[calc(100vw-2rem)] max-w-sm rounded-xl border bg-white dark:bg-slate-900 p-4 shadow-xl ring-1 ring-slate-900/5 dark:ring-white/10 no-print ${
@@ -1844,6 +2054,24 @@ export function RepairsWorkspace({
                     <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
                       {statusToast.error}
                     </p>
+                    {statusToast.needsImeiAction && (
+                      <button
+                        type="button"
+                        data-testid="status-toast-fill-imei-btn"
+                        onClick={() => {
+                          setDetailOpenNonce((n) => n + 1);
+                          setFocusImeiNonce((n) => n + 1);
+                          onSelectSubTab(
+                            statusToast.repair.quickRepair ? 'veloce' : 'dettaglio',
+                            statusToast.repair.id
+                          );
+                          setStatusToast(null);
+                        }}
+                        className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/60 px-2.5 py-1 text-xs font-semibold text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-950 transition-colors"
+                      >
+                        <span>Compila IMEI / Seriale</span>
+                      </button>
+                    )}
                   </>
                 ) : (
                   <>
@@ -1857,11 +2085,11 @@ export function RepairsWorkspace({
                       {statusToast.repair.model}
                     </p>
                     <div className="mt-1.5 flex items-center gap-1.5">
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      <span className="text-[0.6875rem] text-slate-500 dark:text-slate-400">
                         Nuovo stato:
                       </span>
                       <span
-                        className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold"
+                        className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[0.6875rem] font-semibold"
                         style={{
                           borderColor: `${statusToast.status.color}40`,
                           backgroundColor: `${statusToast.status.color}18`,
@@ -1886,8 +2114,11 @@ export function RepairsWorkspace({
             </button>
           </div>
 
-          {!statusToast.error && (
-            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 dark:border-slate-800 pt-2.5">
+          {!statusToast.error && statusToast.suggestWhatsApp && (
+            <div
+              data-testid="status-toast-whatsapp-actions"
+              className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 dark:border-slate-800 pt-2.5"
+            >
               {statusToast.whatsappUrl ? (
                 <a
                   href={statusToast.whatsappUrl}
@@ -1913,7 +2144,12 @@ export function RepairsWorkspace({
                 <button
                   type="button"
                   onClick={() => {
-                    onSelectSubTab('dettaglio', statusToast.repair.id);
+                    if (
+                      (subTab !== 'accetta' && subTab !== 'dettaglio') ||
+                      selectedRepair?.id !== statusToast.repair.id
+                    ) {
+                      onSelectSubTab('dettaglio', statusToast.repair.id);
+                    }
                     setStatusToast(null);
                   }}
                   className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/60 px-3 py-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950 whitespace-nowrap"
@@ -1941,89 +2177,6 @@ export function RepairsWorkspace({
               </button>
             </div>
           )}
-        </div>
-      )}
-
-      {/* WhatsApp Communication Modal launched from Lista riparazioni */}
-      {whatsAppModalRepair && (
-        <WhatsAppCommunicationModal
-          open={Boolean(whatsAppModalRepair)}
-          repair={whatsAppModalRepair}
-          settings={settings}
-          onClose={() => setWhatsAppModalRepairId(null)}
-          onSaveSettings={onSaveSettings}
-          onLogCommunication={(info) => {
-            void handleLogWhatsAppCommunication(whatsAppModalRepair, info);
-          }}
-        />
-      )}
-
-      {/* Operation History Modal launched from Cronologia button in Lista riparazioni */}
-      {historyModalRepair && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="list-history-modal-title"
-          data-testid="repair-history-modal"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-[2px] no-print"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) {
-              setHistoryModalRepairId(null);
-            }
-          }}
-        >
-          <div className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl">
-            <div className="flex items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 px-5 py-4">
-              <div className="flex min-w-0 items-center gap-3">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--app-accent-soft)] text-[var(--app-accent)]">
-                  <History className="h-4 w-4" aria-hidden="true" />
-                </span>
-                <div className="min-w-0">
-                  <h2
-                    id="list-history-modal-title"
-                    className="truncate text-base font-bold text-slate-900 dark:text-slate-100"
-                  >
-                    Cronologia scheda {historyModalRepair.ticketNumber}
-                  </h2>
-                  <p className="truncate text-xs text-slate-500 dark:text-slate-400">
-                    {`${historyModalRepair.customerLastName} ${historyModalRepair.customerFirstName}`.trim() || 'Cliente'}
-                    {historyModalRepair.brand || historyModalRepair.model
-                      ? ` · ${[historyModalRepair.brand, historyModalRepair.model].filter(Boolean).join(' ')}`
-                      : ''}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const targetId = historyModalRepair.id;
-                    setHistoryModalRepairId(null);
-                    onSelectSubTab('dettaglio', targetId);
-                  }}
-                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors hover:bg-slate-50 dark:hover:bg-slate-700"
-                >
-                  Apri scheda
-                </button>
-                <button
-                  type="button"
-                  aria-label="Chiudi cronologia"
-                  onClick={() => setHistoryModalRepairId(null)}
-                  className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-                >
-                  <X className="h-5 w-5" aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-
-            <div className="overflow-y-auto p-5">
-              <OperationHistorySection
-                entries={getStatusAndCommunicationHistory(historyModalRepair)}
-                embeddedInSheet
-              />
-            </div>
-          </div>
         </div>
       )}
 
@@ -2058,17 +2211,22 @@ export function RepairsWorkspace({
         onConfirm={handleConfirmListCourtesyReturn}
       />
 
-      {/* Anteprima e stampa ricevuta accettazione / consegna dalla lista riparazioni */}
-      {receiptPreview && receiptPreviewRepair && (
+      {/* Consegna dalla lista · Stampa ricevuta di consegna prima del cambio stato in Consegnato */}
+      {pendingListConsegnaRepair && (
         <PrintReceiptOverlay
-          open={true}
-          mode={receiptPreview.mode}
-          repair={receiptPreviewRepair}
+          open={Boolean(pendingListConsegnaPrint && pendingListConsegnaRepair)}
+          mode="consegna"
+          profileKey="repairDelivery"
+          paperFormat={pendingListConsegnaPrint?.paperFormat}
+          directPrintFallbackNotice={pendingListConsegnaPrint?.fallbackNotice}
+          repair={pendingListConsegnaRepair}
           settings={settings}
           statuses={settings.statuses}
           operators={operators}
           currentOperator={currentOperator}
-          onClose={() => setReceiptPreview(null)}
+          deliveryHandoverFlow
+          onDeliveryPrintCompleted={handleListDeliveryPrintCompleted}
+          onClose={() => setPendingListConsegnaPrint(null)}
         />
       )}
     </div>

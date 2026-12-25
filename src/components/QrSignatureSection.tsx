@@ -11,7 +11,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { isValidPngSignatureDataUrl } from '../../shared/logic';
 import { api } from '../utils/api';
+import { copyTextToClipboard } from '../utils/clipboard';
 
 interface QrSignatureSectionProps {
   repairId: string;
@@ -53,9 +55,7 @@ export function QrSignatureSection({
   onSignatureAcquired,
   onClearSignature,
 }: QrSignatureSectionProps) {
-  const hasSavedSignature = Boolean(
-    signatureDataUrl && signatureDataUrl.startsWith('data:image/png;base64,')
-  );
+  const hasSavedSignature = isValidPngSignatureDataUrl(signatureDataUrl);
 
   const [qrOpen, setQrOpen] = useState(false);
   const [loadingQr, setLoadingQr] = useState(false);
@@ -168,7 +168,7 @@ export function QrSignatureSection({
       qrOpen &&
       signatureDataUrl &&
       signatureDataUrl !== prevSigRef.current &&
-      signatureDataUrl.startsWith('data:image/png;base64,')
+      isValidPngSignatureDataUrl(signatureDataUrl)
     ) {
       setQrOpen(false);
       setSessionToken(null);
@@ -177,14 +177,32 @@ export function QrSignatureSection({
     prevSigRef.current = signatureDataUrl;
   }, [signatureDataUrl, qrOpen]);
 
+  const [showManualLink, setShowManualLink] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleCopyLink = async () => {
     if (!signUrl) return;
-    try {
-      await navigator.clipboard.writeText(signUrl);
+    const ok = await copyTextToClipboard(signUrl);
+    if (ok) {
+      setShowManualLink(false);
       setCopiedLink(true);
-      window.setTimeout(() => setCopiedLink(false), 2000);
-    } catch {
-      // Fallback ignored if clipboard blocked
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedLink(false);
+        copyTimerRef.current = null;
+      }, 2200);
+    } else {
+      setShowManualLink(true);
     }
   };
 
@@ -294,6 +312,7 @@ export function QrSignatureSection({
               setQrOpen(false);
               setSessionToken(null);
               setQrError('');
+              setShowManualLink(false);
             }}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 transition-colors hover:bg-slate-50 dark:hover:bg-slate-700"
           >
@@ -301,6 +320,22 @@ export function QrSignatureSection({
             <span>Chiudi</span>
           </button>
         </div>
+        {showManualLink && signUrl && (
+          <div className="mt-3 w-full rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/35 p-2.5 text-left">
+            <p className="mb-1 text-[11px] font-semibold text-amber-900 dark:text-amber-200">
+              Copia automatica bloccata: seleziona il link e premi Ctrl+C.
+            </p>
+            <input
+              type="text"
+              readOnly
+              value={signUrl}
+              onFocus={(e) => e.currentTarget.select()}
+              onClick={(e) => e.currentTarget.select()}
+              aria-label="Link manuale firma cliente"
+              className="w-full rounded border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-800 dark:text-slate-200"
+            />
+          </div>
+        )}
       </div>
     );
   }

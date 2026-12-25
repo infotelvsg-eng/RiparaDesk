@@ -11,6 +11,10 @@ interface QuickStatusBadgeMenuProps {
   statuses: StatusConfig[];
   isOpen: boolean;
   isUpdating: boolean;
+  disabled?: boolean;
+  size?: 'xs' | 'sm' | 'md';
+  allowReselect?: boolean;
+  triggerTestId?: string;
   onToggleOpen: (repairId: string | null) => void;
   onSelectStatus: (status: StatusConfig) => void;
   fullWidth?: boolean;
@@ -29,6 +33,10 @@ export function QuickStatusBadgeMenu({
   statuses,
   isOpen,
   isUpdating,
+  disabled = false,
+  size = 'sm',
+  allowReselect = false,
+  triggerTestId,
   onToggleOpen,
   onSelectStatus,
   fullWidth = false,
@@ -42,6 +50,7 @@ export function QuickStatusBadgeMenu({
     orderedStatuses.find((s) => s.id === currentStatusId) || orderedStatuses[0];
   const badgeColor = currentStatus?.color || '#2563EB';
   const badgeLabel = currentStatus?.label || currentStatusId;
+  const isDisabled = isUpdating || disabled;
 
   useLayoutEffect(() => {
     if (!isOpen || !triggerRef.current) {
@@ -122,18 +131,19 @@ export function QuickStatusBadgeMenu({
   }, [isOpen, onToggleOpen]);
 
   return (
-    <div className={fullWidth ? 'flex w-full items-center' : 'inline-flex items-center'}>
+    <div className={fullWidth ? 'flex w-full items-center' : 'inline-flex max-w-full items-center'}>
       <button
         ref={triggerRef}
         type="button"
-        disabled={isUpdating}
+        data-testid={triggerTestId}
+        disabled={isDisabled}
         aria-haspopup="menu"
         aria-expanded={isOpen}
-        aria-label={`Cambia stato rapido per scheda ${ticketNumber}: ${badgeLabel}`}
-        title="Clicca per cambiare stato rapidamente"
+        aria-label={`Stato riparazione per scheda ${ticketNumber}: ${badgeLabel}`}
+        title="Clicca per cambiare stato"
         onClick={(e) => {
           e.stopPropagation();
-          if (isUpdating) return;
+          if (isDisabled) return;
           onToggleOpen(isOpen ? null : repairId);
         }}
         style={{
@@ -141,22 +151,36 @@ export function QuickStatusBadgeMenu({
           backgroundColor: `${badgeColor}14`,
           color: badgeColor,
         }}
-        className={`group inline-flex items-center gap-1.5 rounded-md border px-2 text-xs font-semibold whitespace-nowrap transition-all hover:brightness-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] focus-visible:ring-offset-1 ${
-          fullWidth ? 'w-full justify-between py-1' : 'h-7'
-        } ${isUpdating ? 'cursor-wait opacity-75' : 'cursor-pointer'} ${
+        className={`group inline-flex min-w-0 max-w-full items-center border font-semibold whitespace-nowrap transition-all hover:brightness-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)] focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50 ${
+          size === 'md'
+            ? 'h-8 gap-1.5 rounded-lg px-3 text-xs'
+            : size === 'xs'
+              ? fullWidth
+                ? 'h-7 w-full justify-between gap-1 rounded-md px-1.5 text-[0.6875rem]'
+                : 'h-7 gap-1 rounded-md px-1.5 text-[0.6875rem]'
+              : fullWidth
+                ? 'w-full justify-between gap-1.5 rounded-md px-2 py-1 text-xs'
+                : 'h-7 gap-1.5 rounded-md px-2 text-xs'
+        } ${isUpdating ? 'cursor-wait opacity-75' : isDisabled ? '' : 'cursor-pointer'} ${
           isOpen ? 'ring-2 ring-[var(--app-accent)]/40' : ''
         }`}
       >
-        <span className="flex min-w-0 items-center gap-1.5">
+        <span className="flex min-w-0 items-center gap-1">
           {isUpdating ? (
-            <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
+            <Loader2
+              className={size === 'xs' ? 'h-3 w-3 shrink-0 animate-spin' : 'h-3.5 w-3.5 shrink-0 animate-spin'}
+              aria-hidden="true"
+            />
           ) : (
-            <StatusIcon iconName={currentStatus?.icon || 'Clock'} className="h-3 w-3 shrink-0" />
+            <StatusIcon
+              iconName={currentStatus?.icon || 'Clock'}
+              className={size === 'md' ? 'h-3.5 w-3.5 shrink-0' : 'h-3 w-3 shrink-0'}
+            />
           )}
           <span className="truncate">{badgeLabel}</span>
         </span>
         <ChevronDown
-          className={`h-3 w-3 shrink-0 opacity-75 transition-transform ${
+          className={`${size === 'md' ? 'h-3.5 w-3.5' : size === 'xs' ? 'h-2.5 w-2.5' : 'h-3 w-3'} shrink-0 opacity-75 transition-transform ${
             isOpen ? 'rotate-180' : ''
           }`}
           aria-hidden="true"
@@ -179,7 +203,7 @@ export function QuickStatusBadgeMenu({
             }}
             className="z-50 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1.5 shadow-xl ring-1 ring-slate-900/5 dark:ring-white/10 no-print"
           >
-            <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+            <div className="px-2.5 py-1.5 text-[0.6875rem] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500">
               Cambia stato · {ticketNumber}
             </div>
             <div className="max-h-64 space-y-0.5 overflow-y-auto">
@@ -194,7 +218,7 @@ export function QuickStatusBadgeMenu({
                     onClick={(e) => {
                       e.stopPropagation();
                       onToggleOpen(null);
-                      if (!isSelected) {
+                      if (!isSelected || allowReselect) {
                         onSelectStatus(st);
                       }
                     }}

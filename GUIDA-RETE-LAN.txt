@@ -1,0 +1,55 @@
+====================================================================
+  RIPARADESK - GUIDA RAPIDA AVVIO IN RETE LOCALE (LAN) IN NEGOZIO
+====================================================================
+
+1. REQUISITI (SOLO SUL PC PRINCIPALE CHE FA DA SERVER)
+   - Installa Node.js (versione LTS) da: https://nodejs.org
+   - Sugli altri PC del negozio NON serve installare nulla: basta il browser
+     (Chrome, Edge, Safari o Firefox).
+
+2. AVVIO SUL PC PRINCIPALE
+   - Windows: fai doppio clic su  AVVIA-RIPARADESK.bat
+   - Mac:     fai doppio clic su  AVVIA-RIPARADESK.command
+   - La prima volta installa automaticamente i componenti e prepara l'app
+     (ci vogliono circa 1-2 minuti). Le volte successive si avvia in 2 secondi.
+   - Si aprira automaticamente il browser sul PC principale e nella finestra nera
+     vedrai l'indirizzo esatto della tua rete, ad esempio:
+       Sugli altri PC LAN: http://192.168.1.50:3000
+   - IMPORTANTE: lascia aperta la finestra del server finche usi RiparaDesk.
+
+3. ACCESSO DAGLI ALTRI PC DEL NEGOZIO (E SMARTPHONE PER I QR)
+   - Assicurati che tutti i PC (e gli smartphone) siano collegati alla stessa
+     rete LAN/Wi-Fi del PC principale.
+   - Apri il browser sugli altri PC e digita l'indirizzo mostrato nella finestra
+     del server (es. http://192.168.1.50:3000) e salvalo nei Preferiti.
+   - Tutte le modifiche (schede, appuntamenti, ordini, rubrica, stati) si
+     sincronizzano in tempo reale su tutte le postazioni.
+
+4. SE GLI ALTRI PC NON SI COLLEGANO (FIREWALL WINDOWS)
+   - Al primo avvio, se appare l'avviso di Windows Defender Firewall per Node.js,
+     spunta "Reti private" e clicca "Consenti accesso".
+   - In alternativa, apri PowerShell come Amministratore sul PC principale ed
+     esegui questo comando una sola volta:
+       netsh advfirewall firewall add rule name="RiparaDesk LAN 3000" dir=in action=allow protocol=TCP localport=3000 profile=private
+
+5. DOVE VENGONO SALVATI I DATI
+   - I dati del gestionale vengono salvati sul PC principale dentro la cartella
+     "nas-data" (o nella sottocartella configurata in Impostazioni).
+   - Se vuoi salvare su una cartella di rete NAS, crea un file ".env" in questa
+     cartella copiando ".env.example" e imposta NAS_DB_DIR con il percorso desiderato.
+
+6. COME AGGIORNARE L'APP IN FUTURO
+   - Dopo aver scaricato una nuova versione del progetto, fai doppio clic su:
+       AGGIORNA-E-AVVIA.bat  (su Windows)
+     oppure esegui "npm install && npm run build" prima di riavviare.
+
+7. ACCESSO AMMINISTRATORE SUL PC LOCALE E RESET PASSWORD
+   - Al primo avvio sul PC locale l'app mostra la schermata "Primo avvio del
+     gestionale" per creare il tuo username (es. admin) e la tua password.
+   - Le password impostate nei segreti di AI Studio NON vengono esportate nei
+     file scaricati per sicurezza: se preferisci usare un passcode fisso via
+     file ".env", copia ".env.example" in ".env" e imposta SHOP_ADMIN_PASSCODE.
+   - Se sul PC non riesci ad accedere o dimentichi la password locale:
+     chiudi il server e avvia RESET-PASSWORD-ADMIN.bat (Windows) oppure
+     RESET-PASSWORD-ADMIN.command (Mac). I dati del negozio restano intatti.
+

@@ -4,6 +4,7 @@ import {
   calculateRepairBillingSummary,
   formatEuro,
   getExistingKoDiagnosticFee,
+  KO_DIAGNOSTIC_FEE_DESCRIPTION,
   KO_DIAGNOSTIC_FEE_ITEM_ID,
 } from '../../shared/logic';
 import type { RepairTicket, StatusConfig } from '../../shared/types';
@@ -73,7 +74,7 @@ export function KoDiagnosticModal({
             ...baseItems,
             {
               id: KO_DIAGNOSTIC_FEE_ITEM_ID,
-              description: 'COSTO DIAGNOSI (KO RIPARAZIONE)',
+              description: KO_DIAGNOSTIC_FEE_DESCRIPTION,
               type: 'manodopera' as const,
               quantity: 1,
               unitPrice: parsedFee,

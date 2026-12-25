@@ -1,0 +1,63 @@
+name: Build Windows Setup & Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Pubblica automaticamente su GitHub Releases (abilita gli aggiornamenti online)'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout codice
+        uses: actions/checkout@v4
+
+      - name: Configura Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Installa dipendenze
+        run: npm install
+
+      - name: Verifica TypeScript e test automatici
+        run: |
+          npm run lint
+          npx tsx --test server/*.test.ts shared/*.test.ts
+
+      - name: Compila frontend e pacchetto Electron
+        run: npm run build:desktop
+
+      - name: Genera RiparaDesk-Setup.exe (con pubblicazione Release su tag)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag" -or "${{ inputs.publish_release }}" -eq "true") {
+            npx electron-builder --win --x64 --publish always
+          } else {
+            npx electron-builder --win --x64 --publish never
+          }
+
+      - name: Carica Setup.exe come Artifact scaricabile
+        uses: actions/upload-artifact@v4
+        with:
+          name: RiparaDesk-Windows-Setup
+          path: |
+            release/*.exe
+            release/latest.yml
+            release/*.blockmap
+          if-no-files-found: error

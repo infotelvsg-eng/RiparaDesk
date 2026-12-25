@@ -29,8 +29,10 @@ export function signSessionToken(payload: Omit<SessionPayload, 'exp'>): string {
 }
 
 export function verifySessionToken(token: string): SessionPayload | null {
-  if (!token || !token.includes('.')) return null;
-  const [encoded, sig] = token.split('.');
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, sig] = parts;
   if (!encoded || !sig) return null;
   const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
   const sigBuf = Buffer.from(sig);
@@ -40,7 +42,16 @@ export function verifySessionToken(token: string): SessionPayload | null {
 
   try {
     const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SessionPayload;
-    if (!parsed.exp || Date.now() > parsed.exp) return null;
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      typeof parsed.operatorId !== 'string' ||
+      !parsed.operatorId ||
+      typeof parsed.exp !== 'number' ||
+      Date.now() > parsed.exp
+    ) {
+      return null;
+    }
     return parsed;
   } catch {
     return null;
@@ -69,11 +80,23 @@ export function requireAuth(req: AuthenticatedRequest, res: Response, next: Next
     res.status(401).json({ error: 'Sessione scaduta o non valida' });
     return;
   }
-  if (session.operatorId !== 'op_env_admin' && !db.findOperatorById(session.operatorId)) {
-    res.status(401).json({ error: 'Account operatore disattivato o rimosso' });
-    return;
+  if (session.operatorId !== 'op_env_admin') {
+    const liveOperator = db.findOperatorById(session.operatorId);
+    if (!liveOperator || !liveOperator.active) {
+      res.status(401).json({ error: 'Account operatore disattivato o rimosso' });
+      return;
+    }
+    // Refresh live role/displayName/username from DB so demotions or renames apply immediately
+    req.operator = {
+      operatorId: liveOperator.id,
+      username: liveOperator.username,
+      displayName: liveOperator.displayName,
+      role: liveOperator.role,
+      exp: session.exp,
+    };
+  } else {
+    req.operator = session;
   }
-  req.operator = session;
   next();
 }
 
@@ -129,31 +152,83 @@ export function authenticateCredentials(
   return { operator: safeOperator, token };
 }
 
+const MAX_RATE_LIMIT_ENTRIES = 5_000;
+
 const ADMIN_VERIFY_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const ADMIN_VERIFY_MAX_FAILURES = 5;
 const adminVerifyFailures = new Map<string, { count: number; firstFailedAt: number }>();
 
 const LOGIN_RATE_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const LOGIN_MAX_FAILURES = 10;
+const LOGIN_IP_MAX_FAILURES = 30;
 const loginFailures = new Map<string, { count: number; firstFailedAt: number }>();
+const loginIpFailures = new Map<string, { count: number; firstFailedAt: number }>();
 
-export function isLoginRateLimited(rateKey: string): boolean {
-  const entry = loginFailures.get(rateKey);
-  if (!entry) return false;
-  if (Date.now() - entry.firstFailedAt > LOGIN_RATE_WINDOW_MS) {
-    loginFailures.delete(rateKey);
-    return false;
+function setBoundedRateEntry(
+  map: Map<string, { count: number; firstFailedAt: number }>,
+  key: string,
+  value: { count: number; firstFailedAt: number },
+  windowMs: number
+): void {
+  if (!map.has(key) && map.size >= MAX_RATE_LIMIT_ENTRIES) {
+    const now = Date.now();
+    for (const [k, v] of map.entries()) {
+      if (now - v.firstFailedAt > windowMs) {
+        map.delete(k);
+      }
+    }
+    while (map.size >= MAX_RATE_LIMIT_ENTRIES) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
   }
-  return entry.count >= LOGIN_MAX_FAILURES;
+  map.set(key, value);
 }
 
-export function recordLoginFailure(rateKey: string): void {
+export function isLoginRateLimited(rateKey: string, ipKey?: string): boolean {
+  const now = Date.now();
+  const entry = loginFailures.get(rateKey);
+  if (entry) {
+    if (now - entry.firstFailedAt > LOGIN_RATE_WINDOW_MS) {
+      loginFailures.delete(rateKey);
+    } else if (entry.count >= LOGIN_MAX_FAILURES) {
+      return true;
+    }
+  }
+  if (ipKey) {
+    const ipEntry = loginIpFailures.get(ipKey);
+    if (ipEntry) {
+      if (now - ipEntry.firstFailedAt > LOGIN_RATE_WINDOW_MS) {
+        loginIpFailures.delete(ipKey);
+      } else if (ipEntry.count >= LOGIN_IP_MAX_FAILURES) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function recordLoginFailure(rateKey: string, ipKey?: string): void {
   const now = Date.now();
   const entry = loginFailures.get(rateKey);
   if (!entry || now - entry.firstFailedAt > LOGIN_RATE_WINDOW_MS) {
-    loginFailures.set(rateKey, { count: 1, firstFailedAt: now });
+    setBoundedRateEntry(loginFailures, rateKey, { count: 1, firstFailedAt: now }, LOGIN_RATE_WINDOW_MS);
   } else {
     entry.count += 1;
+  }
+  if (ipKey) {
+    const ipEntry = loginIpFailures.get(ipKey);
+    if (!ipEntry || now - ipEntry.firstFailedAt > LOGIN_RATE_WINDOW_MS) {
+      setBoundedRateEntry(
+        loginIpFailures,
+        ipKey,
+        { count: 1, firstFailedAt: now },
+        LOGIN_RATE_WINDOW_MS
+      );
+    } else {
+      ipEntry.count += 1;
+    }
   }
 }
 
@@ -175,7 +250,12 @@ export function recordAdminPasswordFailure(rateKey: string): void {
   const now = Date.now();
   const entry = adminVerifyFailures.get(rateKey);
   if (!entry || now - entry.firstFailedAt > ADMIN_VERIFY_WINDOW_MS) {
-    adminVerifyFailures.set(rateKey, { count: 1, firstFailedAt: now });
+    setBoundedRateEntry(
+      adminVerifyFailures,
+      rateKey,
+      { count: 1, firstFailedAt: now },
+      ADMIN_VERIFY_WINDOW_MS
+    );
   } else {
     entry.count += 1;
   }
@@ -183,6 +263,24 @@ export function recordAdminPasswordFailure(rateKey: string): void {
 
 export function clearAdminPasswordFailures(rateKey: string): void {
   adminVerifyFailures.delete(rateKey);
+}
+
+export function pruneExpiredAuthRateLimits(now = Date.now()): void {
+  for (const [key, entry] of loginFailures.entries()) {
+    if (now - entry.firstFailedAt > LOGIN_RATE_WINDOW_MS) {
+      loginFailures.delete(key);
+    }
+  }
+  for (const [key, entry] of loginIpFailures.entries()) {
+    if (now - entry.firstFailedAt > LOGIN_RATE_WINDOW_MS) {
+      loginIpFailures.delete(key);
+    }
+  }
+  for (const [key, entry] of adminVerifyFailures.entries()) {
+    if (now - entry.firstFailedAt > ADMIN_VERIFY_WINDOW_MS) {
+      adminVerifyFailures.delete(key);
+    }
+  }
 }
 
 /**

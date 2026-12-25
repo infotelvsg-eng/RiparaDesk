@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  Activity,
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Building2,
@@ -11,19 +13,26 @@ import {
   Copy,
   Database,
   Download,
+  FileText,
+  FolderKanban,
   FolderOpen,
   HardDriveDownload,
   Image as ImageIcon,
+  KeyRound,
+  Laptop,
   Layers,
   Loader2,
   Mail,
   Palette,
   PenTool,
+  Printer,
   QrCode,
   RefreshCw,
+  RotateCcw,
   Save,
   Settings,
   Smartphone,
+  Stamp,
   Trash2,
   Upload,
   UserPlus,
@@ -31,32 +40,58 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DEFAULT_MEDIA_FOLDER,
   DEFAULT_SHOP_OPENING_HOURS,
+  MAX_RETAINED_BACKUPS,
   formatAcceptanceDateTime,
-  getNextAutoBackupIso,
   isAutoBackupDue,
   isValidEmailFormat,
   isValidPngSignatureDataUrl,
   normalizeAutoBackupSettings,
   normalizeEmailAddress,
   sanitizeBackupFolderPath,
+  sanitizeMediaFolderPath,
   sanitizeShopLogoDataUrl,
 } from '../../shared/logic';
 import { normalizeAppTheme } from '../../shared/theme';
 import type {
   AppThemeConfig,
-  AutoBackupFrequency,
   AutoBackupRecord,
   AutoBackupScope,
   BackupInfo,
+  LicenseGateStatus,
   Operator,
   OperatorRole,
+  PrintSettingsConfig,
+  RepairTicket,
   ShopSettings,
 } from '../../shared/types';
 import { api } from '../utils/api';
+import { copyTextToClipboard } from '../utils/clipboard';
+import { FolderBrowserModal } from './FolderBrowserModal';
+import {
+  ReceiptConditionsSettingsPanel,
+  RepairStatusesSettingsPanel,
+} from './RepairSettingsPanels';
+import { AppMemoryHealthPanel } from './AppMemoryHealthPanel';
+import { DesktopAppPanel } from './DesktopAppPanel';
+import { LicenseManagementPanel } from './LicenseManagementPanel';
+import { PrintSettingsPanel } from './PrintSettingsPanel';
+import { RepairSheetsManagementPanel } from './RepairSheetsManagementPanel';
 import { ThemeCustomizerPanel } from './ThemeCustomizerPanel';
 
-type SettingsSectionId = 'tema' | 'centro' | 'salvataggio' | 'operatori';
+type SettingsSectionId =
+  | 'tema'
+  | 'centro'
+  | 'stati'
+  | 'condizioni'
+  | 'stampa'
+  | 'desktop'
+  | 'salvataggio'
+  | 'schede'
+  | 'memoria'
+  | 'licenze'
+  | 'operatori';
 
 type TechQrTarget =
   | { mode: 'draft'; operatorName: string; previousSignedAt?: string }
@@ -72,6 +107,7 @@ function formatRemainingQrTime(ms: number): string {
 interface AppSettingsModalProps {
   open: boolean;
   settings: ShopSettings;
+  repairs: RepairTicket[];
   backupInfo: BackupInfo | null;
   operators: Operator[];
   currentOperator: Operator;
@@ -92,7 +128,10 @@ interface AppSettingsModalProps {
   onUpdateOperatorSignature: (id: string, signatureDataUrl: string | null) => Promise<void>;
   onOperatorsUpdated?: (operators: Operator[]) => void;
   onSettingsUpdated?: (settings: ShopSettings) => void;
+  onDatabaseRestored?: () => Promise<void>;
   onDeleteOperator: (id: string) => Promise<void>;
+  licenseStatus?: LicenseGateStatus | null;
+  onLicenseStatusChanged?: (status: LicenseGateStatus) => void;
   onClose: () => void;
 }
 
@@ -145,6 +184,7 @@ async function compressLogoFile(file: File): Promise<string> {
 export function AppSettingsModal({
   open,
   settings,
+  repairs,
   backupInfo,
   operators,
   currentOperator,
@@ -155,7 +195,10 @@ export function AppSettingsModal({
   onUpdateOperatorSignature,
   onOperatorsUpdated,
   onSettingsUpdated,
+  onDatabaseRestored,
   onDeleteOperator,
+  licenseStatus,
+  onLicenseStatusChanged,
   onClose,
 }: AppSettingsModalProps) {
   const [activeSection, setActiveSection] = useState<SettingsSectionId | null>(null);
@@ -163,10 +206,41 @@ export function AppSettingsModal({
   const [saving, setSaving] = useState(false);
   const [runningBackup, setRunningBackup] = useState(false);
   const [downloadingFile, setDownloadingFile] = useState<string | null>(null);
+  const [pickingFolderTarget, setPickingFolderTarget] = useState<'backup' | 'media' | null>(null);
+  const [folderBrowserTarget, setFolderBrowserTarget] = useState<'backup' | 'media' | null>(null);
+  const folderBrowserOpen = folderBrowserTarget !== null;
+  const [inspectingRestoreFile, setInspectingRestoreFile] = useState(false);
+  const [restoringBackup, setRestoringBackup] = useState(false);
+  const [pendingRestore, setPendingRestore] = useState<
+    | {
+        source: 'existing';
+        filename: string;
+        folder?: string;
+        createdAt?: string;
+        sizeBytes?: number;
+      }
+    | {
+        source: 'upload';
+        filename: string;
+        createdAt?: string;
+        counts: {
+          repairs: number;
+          customers: number;
+          spares: number;
+          appointments: number;
+          reminders: number;
+          mediaFiles: number;
+        };
+        file: File;
+      }
+    | null
+  >(null);
   const [feedback, setFeedback] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [logoError, setLogoError] = useState('');
   const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [stampError, setStampError] = useState('');
+  const [uploadingStamp, setUploadingStamp] = useState(false);
   const [emailTouched, setEmailTouched] = useState(false);
   const [newOp, setNewOp] = useState({
     displayName: '',
@@ -191,6 +265,8 @@ export function AppSettingsModal({
   const [clearingSigOpId, setClearingSigOpId] = useState<string | null>(null);
 
   const logoInputRef = useRef<HTMLInputElement | null>(null);
+  const stampInputRef = useRef<HTMLInputElement | null>(null);
+  const restoreFileInputRef = useRef<HTMLInputElement | null>(null);
   const onOperatorsUpdatedRef = useRef(onOperatorsUpdated);
   onOperatorsUpdatedRef.current = onOperatorsUpdated;
   const onSettingsUpdatedRef = useRef(onSettingsUpdated);
@@ -275,13 +351,20 @@ export function AppSettingsModal({
       return;
     }
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
+      if (e.key !== 'Escape') return;
+      if (
+        folderBrowserOpen ||
+        pendingRestore !== null ||
+        techQrTarget !== null ||
+        document.querySelector('[data-nested-modal="true"]')
+      ) {
+        return;
       }
+      onClose();
     };
     document.addEventListener('keydown', handleKey);
     return () => document.removeEventListener('keydown', handleKey);
-  }, [open, onClose, resetTechQrState]);
+  }, [open, onClose, resetTechQrState, folderBrowserOpen, pendingRestore, techQrTarget]);
 
   // Countdown timer for active technician QR signature session
   useEffect(() => {
@@ -400,11 +483,60 @@ export function AppSettingsModal({
       icon: Building2,
     },
     {
+      id: 'stati',
+      label: 'Stati Riparazione e Contatori',
+      description:
+        'Visibilità, nome, colore, icona e ordine degli stati e dei contatori rapidi nella schermata Riparazioni.',
+      icon: Layers,
+    },
+    {
+      id: 'condizioni',
+      label: 'Condizioni Ricevute',
+      description:
+        'Personalizza, aggiungi, rimuovi, modifica e ordina le clausole (privacy, GDPR, durata garanzia) nelle ricevute di accettazione e riparazione.',
+      icon: FileText,
+    },
+    {
+      id: 'stampa',
+      label: 'Impostazioni di stampa',
+      description:
+        'Seleziona e configura le stampanti, il formato carta e la stampa diretta senza finestra di dialogo per Riparazione veloce e Scheda di riparazione.',
+      icon: Printer,
+    },
+    {
+      id: 'desktop',
+      label: 'App Windows e Aggiornamenti',
+      description:
+        'Versione desktop Windows, cartella dati protetta, controllo e installazione degli aggiornamenti online automatici.',
+      icon: Laptop,
+    },
+    {
       id: 'salvataggio',
       label: 'Impostazioni di salvataggio dati',
       description:
-        'Salvataggio automatico di app o database con allegati, cadenza e cartella predefinita.',
+        'Database SQLite (gestionale.db), allegati separati (media/), salvataggio automatico in formato .db e ripristino.',
       icon: HardDriveDownload,
+    },
+    {
+      id: 'schede',
+      label: 'Gestione schede di riparazione',
+      description:
+        'Eliminazione schede per anno (con password admin e doppia conferma), esportazione e importazione multi-formato.',
+      icon: FolderKanban,
+    },
+    {
+      id: 'memoria',
+      label: 'Gestione memoria e salute',
+      description:
+        'Svuota la cache dell’app senza perdere dati, ottimizza il database, pulisci allegati orfani e verifica l’integrità.',
+      icon: Activity,
+    },
+    {
+      id: 'licenze',
+      label: 'Licenze e Seriali',
+      description:
+        'Stato licenza attiva, emissione seriali firmati per i clienti, gestione scadenze, postazioni e vendite del software.',
+      icon: KeyRound,
     },
     ...(currentOperator.role === 'admin'
       ? [
@@ -419,7 +551,7 @@ export function AppSettingsModal({
   ];
 
   const handleSelectSection = (id: SettingsSectionId | null) => {
-    setActiveSection((prev) => (prev === id ? null : id));
+    setActiveSection(id);
     setFeedback('');
     setErrorMsg('');
     setLogoError('');
@@ -446,6 +578,13 @@ export function AppSettingsModal({
     await persist(
       { ...draft, theme: nextTheme },
       'Tema salvato e applicato su tutte le postazioni.'
+    );
+  };
+
+  const handleSavePrintSettings = async (nextPrintSettings: PrintSettingsConfig) => {
+    await persist(
+      { ...draft, printSettings: nextPrintSettings },
+      'Impostazioni di stampa salvate e sincronizzate su tutte le postazioni.'
     );
   };
 
@@ -495,6 +634,32 @@ export function AppSettingsModal({
     }
   };
 
+  const handleUploadStamp = async (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file) return;
+    setStampError('');
+    if (!file.type.startsWith('image/')) {
+      setStampError('Seleziona un file immagine valido (PNG, JPG o WebP).');
+      return;
+    }
+    setUploadingStamp(true);
+    try {
+      const dataUrl = await compressLogoFile(file);
+      if (!dataUrl) {
+        setStampError('Impossibile elaborare il timbro selezionato. Prova con un PNG o JPG.');
+        return;
+      }
+      setDraft((prev) => ({ ...prev, shopStamp: dataUrl }));
+    } catch {
+      setStampError('Errore durante il caricamento del timbro.');
+    } finally {
+      setUploadingStamp(false);
+      if (stampInputRef.current) {
+        stampInputRef.current.value = '';
+      }
+    }
+  };
+
   const updateAutoBackupDraft = (patch: Partial<typeof autoBackup>) => {
     setDraft((prev) => ({
       ...prev,
@@ -508,15 +673,17 @@ export function AppSettingsModal({
   const handleSaveAutoBackupSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanedFolder = sanitizeBackupFolderPath(autoBackup.destinationFolder);
+    const cleanedMediaFolder = sanitizeMediaFolderPath(autoBackup.mediaFolder);
     const nextConfig = {
       ...autoBackup,
+      enabled: true,
+      frequency: 'daily' as const,
       destinationFolder: cleanedFolder,
+      mediaFolder: cleanedMediaFolder,
     };
     await persist(
       { ...draft, autoBackup: nextConfig },
-      nextConfig.enabled
-        ? `Salvataggio automatico configurato nella cartella "${cleanedFolder}".`
-        : 'Impostazioni di salvataggio dati aggiornate.'
+      `Impostazioni SQLite salvate: backup in "${cleanedFolder}" e media in "${cleanedMediaFolder}".`
     );
     try {
       await onRefreshBackupInfo();
@@ -532,7 +699,7 @@ export function AppSettingsModal({
     try {
       const cleanedFolder = sanitizeBackupFolderPath(autoBackup.destinationFolder);
       const record = await onRunBackupNow({
-        scope: autoBackup.scope,
+        scope: 'database',
         destinationFolder: cleanedFolder,
       });
       setFeedback(
@@ -544,6 +711,115 @@ export function AppSettingsModal({
       setErrorMsg(err instanceof Error ? err.message : 'Errore durante il salvataggio dei dati.');
     } finally {
       setRunningBackup(false);
+    }
+  };
+
+  const handleOpenCustomFolderPicker = async (target: 'backup' | 'media' = 'backup') => {
+    setFeedback('');
+    setErrorMsg('');
+    if (currentOperator.role !== 'admin') {
+      setErrorMsg(
+        'Solo un operatore Amministratore può selezionare una cartella di salvataggio personalizzata.'
+      );
+      return;
+    }
+    setPickingFolderTarget(target);
+    try {
+      const res = await api.pickBackupFolder();
+      if (res.supported) {
+        if (!res.cancelled && res.path) {
+          if (target === 'media') {
+            updateAutoBackupDraft({ mediaFolder: res.path });
+          } else {
+            updateAutoBackupDraft({ destinationFolder: res.path });
+          }
+          setFeedback(
+            `Cartella ${target === 'media' ? 'media' : 'backup'} selezionata: "${res.path}". Premi «Salva impostazioni SQLite» per confermare.`
+          );
+        }
+        return;
+      }
+      setFolderBrowserTarget(target);
+    } catch {
+      setFolderBrowserTarget(target);
+    } finally {
+      setPickingFolderTarget(null);
+    }
+  };
+
+  const handleSelectRestoreFile = async (files: FileList | null) => {
+    const file = files?.[0];
+    if (restoreFileInputRef.current) {
+      restoreFileInputRef.current.value = '';
+    }
+    if (!file) return;
+    setErrorMsg('');
+    setFeedback('');
+    if (currentOperator.role !== 'admin') {
+      setErrorMsg('Solo un operatore Amministratore può ripristinare un database SQLite.');
+      return;
+    }
+    setInspectingRestoreFile(true);
+    try {
+      const inspected = await api.inspectBackupFile(file);
+      setPendingRestore({
+        source: 'upload',
+        filename: inspected.filename || file.name,
+        createdAt: inspected.createdAt,
+        counts: inspected.counts,
+        file,
+      });
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Impossibile leggere il file database SQLite selezionato (.db).'
+      );
+    } finally {
+      setInspectingRestoreFile(false);
+    }
+  };
+
+  const handleConfirmRestore = async () => {
+    if (!pendingRestore) return;
+    setRestoringBackup(true);
+    setErrorMsg('');
+    setFeedback('');
+    try {
+      const result =
+        pendingRestore.source === 'existing'
+          ? await api.restoreBackup({
+              source: 'existing',
+              filename: pendingRestore.filename,
+              folder: pendingRestore.folder,
+            })
+          : await api.restoreBackup({
+              source: 'upload',
+              file: pendingRestore.file,
+            });
+
+      setPendingRestore(null);
+      if (onDatabaseRestored) {
+        await onDatabaseRestored();
+      } else {
+        await onRefreshBackupInfo();
+      }
+      const safetyNote = result.safetyBackupFilename
+        ? ` Backup di sicurezza SQLite creato: ${result.safetyBackupFilename}.`
+        : '';
+      const mediaNote =
+        typeof result.counts.mediaFiles === 'number'
+          ? ` e ${result.counts.mediaFiles} file allegati`
+          : '';
+      setFeedback(
+        `Ripristino SQLite completato: ${result.counts.repairs} schede, ${result.counts.customers} clienti, ${result.counts.spares} ricambi/ordini, ${result.counts.appointments} appuntamenti${mediaNote} recuperati.${safetyNote}`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Errore durante il ripristino del database SQLite.'
+      );
+    } finally {
+      setRestoringBackup(false);
     }
   };
 
@@ -586,12 +862,12 @@ export function AppSettingsModal({
 
   const handleCopyTechQrLink = async () => {
     if (!techQrSignUrl) return;
-    try {
-      await navigator.clipboard.writeText(techQrSignUrl);
+    const ok = await copyTextToClipboard(techQrSignUrl);
+    if (ok) {
       setTechQrCopied(true);
       window.setTimeout(() => setTechQrCopied(false), 2000);
-    } catch {
-      // Clipboard blocked
+    } else {
+      setOpError('Copia automatica bloccata dal browser: inquadra il QR Code dallo smartphone.');
     }
   };
 
@@ -609,33 +885,48 @@ export function AppSettingsModal({
     }
   };
 
+  const activeSectionMeta = sections.find((s) => s.id === activeSection) ?? null;
+
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-[1px] no-print"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Impostazioni generali dell'app"
-      onClick={onClose}
-    >
+    <>
       <div
-        className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
+        data-testid="general-settings-fullscreen"
+        className="fixed inset-0 z-50 flex h-dvh w-screen flex-col overflow-hidden bg-slate-50 dark:bg-slate-950 no-print"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Impostazioni generali dell'app"
       >
-        {/* Header */}
-        <div className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-5 py-4">
+        {/* Full-screen Top Header */}
+        <header className="shrink-0 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 sm:px-6">
           <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
+            <div className="flex min-w-0 items-center gap-3">
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Torna al gestionale"
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 dark:border-amber-700/80 bg-amber-50/80 dark:bg-amber-950/40 px-3 text-xs font-semibold text-amber-800 dark:text-amber-200 transition-colors hover:bg-amber-100/80 dark:hover:bg-amber-950/70 whitespace-nowrap"
+              >
+                <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Indietro</span>
+              </button>
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--app-accent-soft)] text-[var(--app-accent-soft-text)]">
                 <Settings className="h-4 w-4" aria-hidden="true" />
               </span>
-              <div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                  Impostazioni Generali
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  {activeSection
-                    ? 'Seleziona un’altra sezione o torna all’elenco.'
-                    : 'Seleziona una sezione per visualizzarne e modificarne le impostazioni.'}
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <h2 className="truncate text-base font-bold text-slate-900 dark:text-slate-100">
+                    Impostazioni Generali
+                  </h2>
+                  {activeSectionMeta && (
+                    <span className="hidden sm:inline-flex items-center rounded-md bg-[var(--app-accent-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--app-accent-soft-text)]">
+                      {activeSectionMeta.label}
+                    </span>
+                  )}
+                </div>
+                <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                  {activeSectionMeta
+                    ? activeSectionMeta.description
+                    : 'Seleziona una sezione dalla barra laterale o dai riquadri per gestire tutte le impostazioni del laboratorio.'}
                 </p>
               </div>
             </div>
@@ -644,105 +935,166 @@ export function AppSettingsModal({
               type="button"
               onClick={onClose}
               aria-label="Chiudi impostazioni generali"
-              className="rounded-lg border border-slate-200 dark:border-slate-700 p-1.5 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white"
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 text-xs font-semibold text-slate-600 dark:text-slate-300 transition-colors hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white"
             >
               <X className="h-4 w-4" aria-hidden="true" />
+              <span className="hidden sm:inline">Chiudi</span>
             </button>
           </div>
 
-          {/* Independent section tabs bar (shown only after entering a section) */}
-          {activeSection !== null && (
-            <div
-              role="tablist"
-              aria-label="Sezioni impostazioni generali"
-              className="mt-3.5 flex items-center gap-1.5 overflow-x-auto pb-0.5"
+          {/* Mobile / Tablet horizontal section tabs bar (desktop uses left sidebar) */}
+          <div
+            role="tablist"
+            aria-label="Sezioni impostazioni generali"
+            className="mt-3 flex items-center gap-1.5 overflow-x-auto pb-0.5 lg:hidden"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSection === null}
+              onClick={() => handleSelectSection(null)}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                activeSection === null
+                  ? 'border-[var(--app-accent)] bg-[var(--app-accent)] text-white'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+              }`}
             >
-              <button
-                type="button"
-                onClick={() => handleSelectSection(null)}
-                aria-label="Torna all'elenco delle sezioni"
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Sezioni</span>
-              </button>
-              {sections.map((sec) => {
-                const Icon = sec.icon;
-                const isSelected = activeSection === sec.id;
-                return (
-                  <button
-                    key={sec.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isSelected}
-                    onClick={() => handleSelectSection(sec.id)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 ${
-                      isSelected
-                        ? 'border-[var(--app-accent)] bg-[var(--app-accent)] text-white'
-                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700'
+              <Settings className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Tutte le sezioni</span>
+            </button>
+            {sections.map((sec) => {
+              const Icon = sec.icon;
+              const isSelected = activeSection === sec.id;
+              return (
+                <button
+                  key={sec.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  onClick={() => handleSelectSection(sec.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    isSelected
+                      ? 'border-[var(--app-accent)] bg-[var(--app-accent)] text-white'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <Icon
+                    className={`h-3.5 w-3.5 ${isSelected ? 'text-white' : 'text-[var(--app-accent)]'}`}
+                    aria-hidden="true"
+                  />
+                  <span>{sec.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </header>
+
+        {/* Full-screen Split Workspace: Persistent Left Sidebar (desktop) + Expansive Scrollable Content */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <aside
+            aria-label="Navigazione impostazioni generali"
+            className="hidden lg:flex w-64 shrink-0 flex-col gap-1.5 overflow-y-auto border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3"
+          >
+            <button
+              type="button"
+              data-settings-nav="overview"
+              onClick={() => handleSelectSection(null)}
+              className={`flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-semibold transition-all ${
+                activeSection === null
+                  ? 'bg-[var(--app-accent)] text-white shadow-sm'
+                  : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Settings
+                className={`h-4 w-4 shrink-0 ${
+                  activeSection === null ? 'text-white' : 'text-[var(--app-accent)]'
+                }`}
+                aria-hidden="true"
+              />
+              <span className="truncate">Tutte le sezioni</span>
+            </button>
+
+            <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+
+            {sections.map((sec) => {
+              const Icon = sec.icon;
+              const isSelected = activeSection === sec.id;
+              return (
+                <button
+                  key={sec.id}
+                  type="button"
+                  data-settings-nav={sec.id}
+                  aria-current={isSelected ? 'page' : undefined}
+                  onClick={() => handleSelectSection(sec.id)}
+                  className={`flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-xs font-semibold transition-all ${
+                    isSelected
+                      ? 'bg-[var(--app-accent)] text-white shadow-sm'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${
+                      isSelected ? 'text-white' : 'text-[var(--app-accent)]'
                     }`}
-                  >
-                    <Icon
-                      className={`h-3.5 w-3.5 ${isSelected ? 'text-white' : 'text-[var(--app-accent)]'}`}
-                      aria-hidden="true"
-                    />
-                    <span>{sec.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 flex-1 leading-snug">{sec.label}</span>
+                </button>
+              );
+            })}
+          </aside>
 
-        {/* Body: either section chooser OR only the single clicked section */}
-        <div className="flex-1 overflow-y-auto p-5">
-          {errorMsg && (
-            <div
-              role="alert"
-              className="mb-4 rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/60 px-4 py-3 text-sm font-medium text-red-700 dark:text-red-300"
-            >
-              {errorMsg}
-            </div>
-          )}
+          {/* Main Full-Screen Content Canvas */}
+          <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-8 sm:py-6">
+            <div className="mx-auto w-full max-w-6xl">
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="mb-4 rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/60 px-4 py-3 text-sm font-medium text-red-700 dark:text-red-300"
+                >
+                  {errorMsg}
+                </div>
+              )}
 
-          {/* Initial state: content hidden until the user clicks a section */}
-          {activeSection === null && (
-            <div
-              className="grid grid-cols-1 gap-3.5 sm:grid-cols-2"
-              role="group"
-              aria-label="Scegli sezione impostazioni"
-            >
-              {sections.map((sec) => {
-                const Icon = sec.icon;
-                return (
-                  <button
-                    key={sec.id}
-                    type="button"
-                    onClick={() => handleSelectSection(sec.id)}
-                    className="group flex flex-col justify-between rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 text-left transition-all hover:border-[var(--app-accent)] hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
-                  >
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-[var(--app-accent-soft)] text-[var(--app-accent-soft-text)]">
-                          <Icon className="h-4 w-4" aria-hidden="true" />
-                        </span>
-                        <ArrowRight
-                          className="h-4 w-4 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--app-accent)]"
-                          aria-hidden="true"
-                        />
-                      </div>
-                      <h3 className="mt-3 text-sm font-bold text-slate-900 dark:text-slate-100">
-                        {sec.label}
-                      </h3>
-                      <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                        {sec.description}
-                      </p>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
+              {/* Initial state: spacious full-screen section chooser */}
+              {activeSection === null && (
+                <div
+                  className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3"
+                  role="group"
+                  aria-label="Scegli sezione impostazioni"
+                >
+                  {sections.map((sec) => {
+                    const Icon = sec.icon;
+                    return (
+                      <button
+                        key={sec.id}
+                        type="button"
+                        data-testid={`general-settings-card-${sec.id}`}
+                        onClick={() => handleSelectSection(sec.id)}
+                        className="group flex flex-col justify-between rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 text-left transition-all hover:border-[var(--app-accent)] hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--app-accent)]"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--app-accent-soft)] text-[var(--app-accent-soft-text)]">
+                              <Icon className="h-5 w-5" aria-hidden="true" />
+                            </span>
+                            <ArrowRight
+                              className="h-4 w-4 text-slate-400 transition-transform group-hover:translate-x-0.5 group-hover:text-[var(--app-accent)]"
+                              aria-hidden="true"
+                            />
+                          </div>
+                          <h3 className="mt-4 text-base font-bold text-slate-900 dark:text-slate-100">
+                            {sec.label}
+                          </h3>
+                          <p className="mt-1.5 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                            {sec.description}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
           {/* Section 1: Tema e Aspetto dell'App */}
           {activeSection === 'tema' && (
@@ -859,6 +1211,81 @@ export function AppSettingsModal({
                   {logoError && (
                     <p className="text-xs font-medium text-red-600 dark:text-red-400">
                       {logoError}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Shop Stamp uploader (used for Acquisto usato A4 module) */}
+              <div className="flex flex-wrap items-center gap-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3">
+                <div className="flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-1">
+                  {draft.shopStamp ? (
+                    <img
+                      src={draft.shopStamp}
+                      alt={`Anteprima timbro ${draft.shopName || 'Negozio'}`}
+                      referrerPolicy="no-referrer"
+                      className="h-full w-full object-contain"
+                    />
+                  ) : (
+                    <Stamp
+                      className="h-6 w-6 text-slate-400 dark:text-slate-500"
+                      aria-hidden="true"
+                    />
+                  )}
+                </div>
+
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    Timbro del negozio (Firma acquirente · Acquisto usato)
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Una volta caricato viene inserito automaticamente su tutti i moduli A4 di acquisto usato. Puoi modificarlo in qualsiasi momento.
+                  </p>
+
+                  <input
+                    ref={stampInputRef}
+                    id="set-shop-stamp-input"
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={(e) => void handleUploadStamp(e.target.files)}
+                  />
+
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      disabled={uploadingStamp}
+                      onClick={() => stampInputRef.current?.click()}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-60 whitespace-nowrap"
+                    >
+                      <Upload className="h-3.5 w-3.5 text-[var(--app-accent)]" aria-hidden="true" />
+                      <span>
+                        {uploadingStamp
+                          ? 'Caricamento...'
+                          : draft.shopStamp
+                            ? 'Modifica timbro'
+                            : 'Carica timbro'}
+                      </span>
+                    </button>
+
+                    {draft.shopStamp && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStampError('');
+                          setDraft((prev) => ({ ...prev, shopStamp: '' }));
+                        }}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-red-200 dark:border-red-800 bg-white dark:bg-slate-800 px-3 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/60 whitespace-nowrap"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Rimuovi timbro</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {stampError && (
+                    <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                      {stampError}
                     </p>
                   )}
                 </div>
@@ -1033,6 +1460,18 @@ export function AppSettingsModal({
             </section>
           )}
 
+          {/* Section: Impostazioni di stampa */}
+          {activeSection === 'stampa' && (
+            <PrintSettingsPanel
+              printSettings={draft.printSettings}
+              saving={saving}
+              onSavePrintSettings={handleSavePrintSettings}
+            />
+          )}
+
+          {/* Section: App Windows e Aggiornamenti */}
+          {activeSection === 'desktop' && <DesktopAppPanel />}
+
           {/* Section 3: Impostazioni di salvataggio dati */}
           {activeSection === 'salvataggio' && (
             <section
@@ -1048,10 +1487,10 @@ export function AppSettingsModal({
                   </span>
                   <div className="min-w-0">
                     <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                      Impostazioni di salvataggio dati
+                      Impostazioni di salvataggio dati (SQLite)
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Configura il salvataggio automatico completo di allegati e la cartella predefinita.
+                      Gestisci il database SQLite (<span className="font-mono">gestionale.db</span>), gli allegati separati e i backup automatici in formato <span className="font-mono">.db</span>.
                     </p>
                   </div>
                 </div>
@@ -1063,146 +1502,120 @@ export function AppSettingsModal({
                   className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-60 whitespace-nowrap"
                 >
                   <HardDriveDownload className="h-3.5 w-3.5 text-[var(--app-accent)]" aria-hidden="true" />
-                  <span>{runningBackup ? 'Salvataggio in corso...' : 'Esegui salvataggio ora'}</span>
+                  <span>{runningBackup ? 'Salvataggio SQLite...' : 'Esegui backup SQLite ora'}</span>
                 </button>
               </div>
 
-              <form onSubmit={(e) => void handleSaveAutoBackupSettings(e)} className="space-y-4">
-                {/* Toggle abilitazione salvataggio automatico */}
-                <label className="flex cursor-pointer items-start justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/50 p-3.5">
-                  <div className="space-y-0.5">
-                    <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100">
-                      Salvataggio automatico programmato
-                    </span>
-                    <span className="block text-xs text-slate-500 dark:text-slate-400">
-                      Allo scadere della cadenza impostata, il salvataggio si completa automaticamente al primo avvio dell’app.
-                    </span>
+              {/* Stato live del motore SQLite e cartella allegati separati */}
+              {backupInfo && (
+                <div
+                  data-testid="sqlite-storage-stats"
+                  className="grid grid-cols-1 sm:grid-cols-2 gap-3"
+                >
+                  <div className="rounded-lg border border-emerald-200/90 dark:border-emerald-900/70 bg-emerald-50/70 dark:bg-emerald-950/30 p-3.5">
+                    <div className="flex items-center justify-between gap-2 text-xs font-semibold text-emerald-950 dark:text-emerald-200">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Database className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                        Database SQLite attivo
+                      </span>
+                      <span className="font-mono text-[11px] font-bold">
+                        {backupInfo.databaseSizeBytes >= 1024 * 1024
+                          ? `${(backupInfo.databaseSizeBytes / (1024 * 1024)).toFixed(2)} MB`
+                          : `${(backupInfo.databaseSizeBytes / 1024).toFixed(1)} KB`}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] text-emerald-900/80 dark:text-emerald-300/80">
+                      Archivio relazionale indicizzato <span className="font-mono font-semibold">{backupInfo.dbFileName}</span> in modalità WAL (salvataggi istantanei e protetti).
+                    </p>
+                    <p
+                      className="mt-1 truncate font-mono text-[10px] text-emerald-800/70 dark:text-emerald-300/60"
+                      title={backupInfo.dbFilePath}
+                    >
+                      {backupInfo.dbFilePath}
+                    </p>
                   </div>
-                  <input
-                    id="auto-backup-enabled"
-                    data-testid="auto-backup-enabled-toggle"
-                    type="checkbox"
-                    checked={autoBackup.enabled}
-                    onChange={(e) => updateAutoBackupDraft({ enabled: e.target.checked })}
-                    className="mt-0.5 h-5 w-5 rounded border-slate-300 text-[var(--app-accent)] focus:ring-[var(--app-accent)]"
-                  />
-                </label>
+                  <div className="rounded-lg border border-blue-200/90 dark:border-blue-900/70 bg-blue-50/70 dark:bg-blue-950/30 p-3.5">
+                    <div className="flex items-center justify-between gap-2 text-xs font-semibold text-blue-950 dark:text-blue-200">
+                      <span className="inline-flex items-center gap-1.5">
+                        <ImageIcon className="h-4 w-4 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+                        Allegati su file separati
+                      </span>
+                      <span className="font-mono text-[11px] font-bold">
+                        {backupInfo.mediaFilesCount} file ·{' '}
+                        {backupInfo.mediaSizeBytes >= 1024 * 1024
+                          ? `${(backupInfo.mediaSizeBytes / (1024 * 1024)).toFixed(2)} MB`
+                          : `${(backupInfo.mediaSizeBytes / 1024).toFixed(1)} KB`}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] text-blue-900/80 dark:text-blue-300/80">
+                      Foto, PDF, firme PNG e logo salvati nella cartella dedicata <span className="font-mono font-semibold">{backupInfo.mediaFolder}</span> (inclusi nei backup <span className="font-mono">.db</span>).
+                    </p>
+                    <p
+                      className="mt-1 truncate font-mono text-[10px] text-blue-800/70 dark:text-blue-300/60"
+                      title={backupInfo.mediaFolderPath}
+                    >
+                      {backupInfo.mediaFolderPath}
+                    </p>
+                  </div>
+                </div>
+              )}
 
-                {/* Scelta contenuto: Database + allegati OPPURE Intera app + database + allegati */}
+              <form onSubmit={(e) => void handleSaveAutoBackupSettings(e)} className="space-y-4">
+                {/* Backup automatico giornaliero fisso al primo avvio + rotazione ultimi 10 backup */}
                 <div className="space-y-2">
                   <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Contenuto da salvare
+                    Backup automatico giornaliero e conservazione
                   </span>
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <label
-                      className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3.5 transition-colors ${
-                        autoBackup.scope === 'database'
-                          ? 'border-[var(--app-accent)] bg-[var(--app-accent-soft)]/50 dark:bg-[var(--app-accent-soft)]/20'
-                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700'
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="backup-scope"
-                        value="database"
-                        checked={autoBackup.scope === 'database'}
-                        onChange={() => updateAutoBackupDraft({ scope: 'database' })}
-                        className="mt-0.5 h-4 w-4 text-[var(--app-accent)] focus:ring-[var(--app-accent)]"
-                      />
-                      <div className="min-w-0">
-                        <span className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
-                          <Database className="h-3.5 w-3.5 text-[var(--app-accent)]" aria-hidden="true" />
-                          <span>Database completo di allegati</span>
-                        </span>
-                        <span className="mt-1 block text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-                          Schede riparazione, clienti, ricambi, appuntamenti, impostazioni, foto e firme PNG allegate ({backupInfo?.attachmentsCount ?? 0} allegati).
-                        </span>
-                      </div>
-                    </label>
-
-                    <label
-                      className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3.5 transition-colors ${
-                        autoBackup.scope === 'full_app'
-                          ? 'border-[var(--app-accent)] bg-[var(--app-accent-soft)]/50 dark:bg-[var(--app-accent-soft)]/20'
-                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700'
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="backup-scope"
-                        value="full_app"
-                        checked={autoBackup.scope === 'full_app'}
-                        onChange={() => updateAutoBackupDraft({ scope: 'full_app' })}
-                        className="mt-0.5 h-4 w-4 text-[var(--app-accent)] focus:ring-[var(--app-accent)]"
-                      />
-                      <div className="min-w-0">
-                        <span className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
-                          <Layers className="h-3.5 w-3.5 text-[var(--app-accent)]" aria-hidden="true" />
-                          <span>Intera applicazione + database e allegati</span>
-                        </span>
-                        <span className="mt-1 block text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-                          Archivio integrale con l’intera applicazione, configurazioni, database e tutti gli allegati delle schede.
-                        </span>
-                      </div>
-                    </label>
+                  <div className="rounded-lg border border-[var(--app-accent)]/50 bg-[var(--app-accent-soft)]/35 p-3.5 dark:bg-[var(--app-accent-soft)]/15 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
+                        <CalendarClock className="h-3.5 w-3.5 text-[var(--app-accent)]" aria-hidden="true" />
+                        <span>Attivo ogni giorno al primo avvio dell’app (qualsiasi postazione)</span>
+                      </span>
+                      <span
+                        data-testid="backup-retention-note"
+                        className="text-[11px] font-semibold text-[var(--app-accent)]"
+                      >
+                        Mantiene gli ultimi {backupInfo?.maxRetainedBackups ?? MAX_RETAINED_BACKUPS} backup .db più recenti
+                      </span>
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                      Ogni giorno, al primo avvio dell’app da qualsiasi postazione, viene creato automaticamente un file <span className="font-mono">.db</span> SQLite autonomo con tutte le tabelle (schede riparazione, rubrica clienti, ricambi, ordini, preventivi, appuntamenti, promemoria e impostazioni) insieme ai file binari di foto, PDF, firme PNG e logo ({backupInfo?.attachmentsCount ?? 0} allegati). I backup oltre i {backupInfo?.maxRetainedBackups ?? MAX_RETAINED_BACKUPS} più recenti vengono rimossi automaticamente.
+                    </p>
                   </div>
                 </div>
 
-                {/* Cadenza + Cartella predefinita */}
+                {/* Cartelle predefinite: Backup SQLite (.db) + Salvataggio Media/Allegati */}
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <div>
-                    <label
-                      htmlFor="auto-backup-frequency"
-                      className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300"
-                    >
-                      <CalendarClock className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                      <span>Cadenza salvataggio automatico</span>
-                    </label>
-                    <select
-                      id="auto-backup-frequency"
-                      data-testid="auto-backup-frequency-select"
-                      value={autoBackup.frequency}
-                      onChange={(e) =>
-                        updateAutoBackupDraft({
-                          frequency: e.target.value as AutoBackupFrequency,
-                        })
-                      }
-                      className="mt-1.5 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm font-medium text-slate-900 dark:text-slate-100 focus:border-[var(--app-accent)] focus:outline-none focus:ring-2 focus:ring-[var(--app-accent)]/15"
-                    >
-                      <option value="hourly">Ogni ora</option>
-                      <option value="daily">Giornaliera</option>
-                      <option value="weekly">Settimanale</option>
-                      <option value="monthly">Mensile</option>
-                    </select>
-                    <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                      Se scaduta a programma chiuso, parte automaticamente al primo avvio dell’app.
-                    </p>
-                  </div>
-
                   <div>
                     <label
                       htmlFor="auto-backup-folder"
                       className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300"
                     >
                       <FolderOpen className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                      <span>Cartella predefinita di salvataggio</span>
+                      <span>Cartella predefinita backup SQLite</span>
                     </label>
                     <div className="mt-1.5 space-y-2">
                       {backupInfo && backupInfo.availableFolders.length > 0 && (
                         <select
                           aria-label="Seleziona cartella esistente"
-                          value={
-                            backupInfo.availableFolders.includes(autoBackup.destinationFolder)
-                              ? autoBackup.destinationFolder
-                              : '__custom__'
-                          }
+                          data-testid="backup-folder-select"
+                          disabled={currentOperator.role !== 'admin'}
+                          value={autoBackup.destinationFolder}
                           onChange={(e) => {
-                            if (e.target.value !== '__custom__') {
+                            if (e.target.value === '__custom__') {
+                              void handleOpenCustomFolderPicker('backup');
+                            } else {
                               updateAutoBackupDraft({ destinationFolder: e.target.value });
                             }
                           }}
-                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-medium text-slate-800 dark:text-slate-100 focus:border-[var(--app-accent)] focus:outline-none"
+                          className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-medium text-slate-800 dark:text-slate-100 focus:border-[var(--app-accent)] focus:outline-none disabled:opacity-60"
                         >
+                          {!backupInfo.availableFolders.includes(autoBackup.destinationFolder) && (
+                            <option value={autoBackup.destinationFolder}>
+                              Cartella personalizzata: {autoBackup.destinationFolder}
+                            </option>
+                          )}
                           {backupInfo.availableFolders.map((folder) => (
                             <option key={folder} value={folder}>
                               Cartella esistente: {folder}
@@ -1211,106 +1624,328 @@ export function AppSettingsModal({
                           <option value="__custom__">+ Nuova cartella personalizzata...</option>
                         </select>
                       )}
-                      <input
-                        id="auto-backup-folder"
-                        data-testid="auto-backup-folder-input"
-                        type="text"
-                        data-preserve-case="true"
-                        value={autoBackup.destinationFolder}
-                        onChange={(e) =>
-                          updateAutoBackupDraft({ destinationFolder: e.target.value })
-                        }
-                        placeholder="es. backups oppure salvataggi/2026"
-                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 font-mono text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-[var(--app-accent)] focus:outline-none focus:ring-2 focus:ring-[var(--app-accent)]/15"
-                      />
+                      <div className="flex items-center gap-2">
+                        <input
+                          id="auto-backup-folder"
+                          data-testid="auto-backup-folder-input"
+                          type="text"
+                          data-preserve-case="true"
+                          disabled={currentOperator.role !== 'admin'}
+                          value={autoBackup.destinationFolder}
+                          onChange={(e) =>
+                            updateAutoBackupDraft({ destinationFolder: e.target.value })
+                          }
+                          placeholder="es. backups oppure C:\Backup\RiparaSoft"
+                          className="min-w-0 flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 font-mono text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-[var(--app-accent)] focus:outline-none focus:ring-2 focus:ring-[var(--app-accent)]/15 disabled:opacity-60"
+                        />
+                        <button
+                          type="button"
+                          data-testid="browse-backup-folder-btn"
+                          disabled={pickingFolderTarget !== null || saving || currentOperator.role !== 'admin'}
+                          onClick={() => void handleOpenCustomFolderPicker('backup')}
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
+                          title="Apri risorse file per selezionare la cartella di backup"
+                        >
+                          {pickingFolderTarget === 'backup' ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <FolderOpen className="h-3.5 w-3.5 text-[var(--app-accent)]" aria-hidden="true" />
+                          )}
+                          <span>Sfoglia...</span>
+                        </button>
+                      </div>
                     </div>
                     {backupInfo?.resolvedFolderPath && (
-                      <p className="mt-1 truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                        Percorso attivo: {backupInfo.resolvedFolderPath}
+                      <p
+                        className="mt-1 truncate font-mono text-[11px] text-slate-500 dark:text-slate-400"
+                        title={backupInfo.resolvedFolderPath}
+                      >
+                        Percorso backup attivo: {backupInfo.resolvedFolderPath}
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="auto-backup-media-folder"
+                      className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      <ImageIcon className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                      <span>Cartella predefinita salvataggio media</span>
+                    </label>
+                    <div className="mt-1.5 space-y-2">
+                      <div className="flex items-center gap-2">
+                        <input
+                          id="auto-backup-media-folder"
+                          data-testid="auto-backup-media-folder-input"
+                          type="text"
+                          data-preserve-case="true"
+                          disabled={currentOperator.role !== 'admin'}
+                          value={autoBackup.mediaFolder || DEFAULT_MEDIA_FOLDER}
+                          onChange={(e) =>
+                            updateAutoBackupDraft({ mediaFolder: e.target.value })
+                          }
+                          placeholder="es. media oppure D:\RiparaSoft\Media"
+                          className="min-w-0 flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 font-mono text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-[var(--app-accent)] focus:outline-none focus:ring-2 focus:ring-[var(--app-accent)]/15 disabled:opacity-60"
+                        />
+                        <button
+                          type="button"
+                          data-testid="browse-media-folder-btn"
+                          disabled={pickingFolderTarget !== null || saving || currentOperator.role !== 'admin'}
+                          onClick={() => void handleOpenCustomFolderPicker('media')}
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap"
+                          title="Apri risorse file per selezionare la cartella dei media e allegati"
+                        >
+                          {pickingFolderTarget === 'media' ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <FolderOpen className="h-3.5 w-3.5 text-[var(--app-accent)]" aria-hidden="true" />
+                          )}
+                          <span>Sfoglia...</span>
+                        </button>
+                      </div>
+                      <p className="text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                        Conserva in modo permanente foto, PDF, firme e logo generati nel tempo. Cambiando cartella, i media esistenti vengono copiati automaticamente nella nuova posizione.
+                      </p>
+                    </div>
+                    {backupInfo?.mediaFolderPath && (
+                      <p
+                        className="mt-1 truncate font-mono text-[11px] text-slate-500 dark:text-slate-400"
+                        title={backupInfo.mediaFolderPath}
+                      >
+                        Percorso media attivo: {backupInfo.mediaFolderPath}
                       </p>
                     )}
                   </div>
                 </div>
 
-                <div className="flex justify-end pt-1">
+                {currentOperator.role !== 'admin' && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                    La modifica delle cartelle di salvataggio backup e media richiede un account Amministratore.
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  {backupInfo &&
+                  (sanitizeBackupFolderPath(autoBackup.destinationFolder) !==
+                    backupInfo.destinationFolder ||
+                    sanitizeMediaFolderPath(autoBackup.mediaFolder) !== backupInfo.mediaFolder) ? (
+                    <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                      Modifiche alle cartelle non ancora salvate: premi «Salva impostazioni SQLite» per applicarle.
+                    </span>
+                  ) : (
+                    <span />
+                  )}
                   <button
                     type="submit"
                     data-testid="save-backup-settings-btn"
-                    disabled={saving || runningBackup}
+                    disabled={saving || runningBackup || currentOperator.role !== 'admin'}
                     className="inline-flex items-center gap-2 rounded-lg bg-[var(--app-accent)] px-4 py-2 text-sm font-semibold text-white hover:bg-[var(--app-accent-hover)] disabled:opacity-60"
                   >
                     <Save className="h-4 w-4" aria-hidden="true" />
-                    <span>Salva impostazioni salvataggio</span>
+                    <span>Salva impostazioni SQLite</span>
                   </button>
                 </div>
               </form>
 
-              {/* Stato salvataggio e storico file nella cartella selezionata */}
+              {/* Ripristino da file database SQLite (.db) */}
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <h4 className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
+                      <RotateCcw className="h-3.5 w-3.5 text-[var(--app-accent)]" aria-hidden="true" />
+                      <span>Ripristino da file database SQLite</span>
+                    </h4>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Carica un file di backup SQLite <code className="font-mono">.db</code> (o <code className="font-mono">.sqlite</code>) per recuperare schede, clienti, ricambi, appuntamenti, impostazioni e allegati. Prima del ripristino viene creato automaticamente un backup SQLite di sicurezza.
+                    </p>
+                  </div>
+                  <div className="shrink-0">
+                    <input
+                      ref={restoreFileInputRef}
+                      type="file"
+                      accept=".db,.sqlite,.sqlite3,application/x-sqlite3,application/vnd.sqlite3"
+                      data-testid="restore-backup-file-input"
+                      onChange={(e) => void handleSelectRestoreFile(e.target.files)}
+                      className="sr-only"
+                    />
+                    <button
+                      type="button"
+                      data-testid="choose-restore-file-btn"
+                      disabled={restoringBackup || inspectingRestoreFile || currentOperator.role !== 'admin'}
+                      onClick={() => restoreFileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 whitespace-nowrap"
+                    >
+                      {inspectingRestoreFile ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--app-accent)]" aria-hidden="true" />
+                      ) : (
+                        <Upload className="h-3.5 w-3.5 text-[var(--app-accent)]" aria-hidden="true" />
+                      )}
+                      <span>
+                        {inspectingRestoreFile ? 'Verifica file SQLite...' : 'Ripristina da file (.db)'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {currentOperator.role !== 'admin' && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                    Il ripristino del database SQLite richiede un account Amministratore.
+                  </p>
+                )}
+
+                {pendingRestore && (
+                  <div
+                    data-testid="restore-confirmation-box"
+                    className="rounded-lg border border-amber-300 bg-amber-50 p-3.5 space-y-2.5 dark:border-amber-700/70 dark:bg-amber-950/35"
+                  >
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle
+                        className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1 text-xs">
+                        <p className="font-bold text-amber-950 dark:text-amber-100">
+                          Confermare il ripristino del database SQLite da «{pendingRestore.filename}»?
+                        </p>
+                        {pendingRestore.source === 'upload' ? (
+                          <p className="text-amber-900 dark:text-amber-200">
+                            Contenuto rilevato: <strong>{pendingRestore.counts.repairs}</strong> schede riparazione,{' '}
+                            <strong>{pendingRestore.counts.customers}</strong> clienti,{' '}
+                            <strong>{pendingRestore.counts.spares}</strong> ricambi/ordini,{' '}
+                            <strong>{pendingRestore.counts.appointments}</strong> appuntamenti e{' '}
+                            <strong>{pendingRestore.counts.mediaFiles}</strong> allegati
+                            {pendingRestore.createdAt
+                              ? ` (salvato il ${formatAcceptanceDateTime(pendingRestore.createdAt)})`
+                              : ''}.
+                          </p>
+                        ) : (
+                          <p className="text-amber-900 dark:text-amber-200">
+                            Tutti i dati attuali nel database SQLite saranno sostituiti con quelli salvati in questo backup
+                            {pendingRestore.createdAt
+                              ? ` (${formatAcceptanceDateTime(pendingRestore.createdAt)})`
+                              : ''}.
+                          </p>
+                        )}
+                        <p className="text-[11px] text-amber-800 dark:text-amber-300">
+                          Verrà salvata prima una copia SQLite di sicurezza automatica dello stato attuale. Gli account operatori e le password di accesso restano invariati.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <button
+                        type="button"
+                        disabled={restoringBackup}
+                        onClick={() => setPendingRestore(null)}
+                        className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-amber-800 dark:bg-slate-900 dark:text-slate-200"
+                      >
+                        Annulla
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="confirm-restore-backup-btn"
+                        disabled={restoringBackup}
+                        onClick={() => void handleConfirmRestore()}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+                      >
+                        {restoringBackup ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>{restoringBackup ? 'Ripristino SQLite...' : 'Conferma ripristino'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Stato salvataggio e storico ultimi 10 file .db nella cartella selezionata */}
               <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200">
                     <CheckCircle2
-                      className={`h-4 w-4 ${
-                        autoBackup.enabled
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-slate-400'
-                      }`}
+                      className="h-4 w-4 text-emerald-600 dark:text-emerald-400"
                       aria-hidden="true"
                     />
                     <span>
-                      Ultimo salvataggio:{' '}
+                      Ultimo backup SQLite:{' '}
                       {autoBackup.lastBackupAt
                         ? formatAcceptanceDateTime(autoBackup.lastBackupAt)
                         : 'Nessuno ancora eseguito'}
                     </span>
                   </div>
                   <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {!autoBackup.enabled
-                      ? 'Salvataggio automatico disattivo'
-                      : isAutoBackupDue(autoBackup)
-                        ? 'Prossimo: al prossimo avvio dell’app'
-                        : `Prossimo previsto: ${formatAcceptanceDateTime(
-                            getNextAutoBackupIso(autoBackup) || ''
-                          )}`}
+                    {isAutoBackupDue(autoBackup)
+                      ? 'Backup giornaliero: previsto al prossimo avvio dell’app'
+                      : 'Backup di oggi completato · Prossimo: domani al primo avvio'}
                   </span>
                 </div>
 
                 {backupInfo && backupInfo.backups.length > 0 ? (
-                  <div className="divide-y divide-slate-200/70 dark:divide-slate-700/70 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 max-h-44 overflow-y-auto">
-                    {backupInfo.backups.map((item) => (
-                      <div
-                        key={item.filename}
-                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate font-mono font-semibold text-slate-800 dark:text-slate-100">
-                            {item.filename}
-                          </p>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {item.scope === 'full_app'
-                              ? 'Intera app + DB e allegati'
-                              : 'Database e allegati'}{' '}
-                            · {(item.sizeBytes / 1024).toFixed(1)} KB ·{' '}
-                            {formatAcceptanceDateTime(item.createdAt)}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={downloadingFile === item.filename}
-                          onClick={() => void handleDownloadBackup(item)}
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 whitespace-nowrap"
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      Storico backup SQLite ({backupInfo.backups.length} / {backupInfo.maxRetainedBackups ?? MAX_RETAINED_BACKUPS} più recenti):
+                    </p>
+                    <div
+                      data-testid="backup-history-list"
+                      className="divide-y divide-slate-200/70 dark:divide-slate-700/70 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 max-h-56 overflow-y-auto"
+                    >
+                      {backupInfo.backups.map((item) => (
+                        <div
+                          key={item.filename}
+                          className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
                         >
-                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>
-                            {downloadingFile === item.filename ? 'Scarico...' : 'Scarica'}
-                          </span>
-                        </button>
-                      </div>
-                    ))}
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate font-mono font-semibold text-slate-800 dark:text-slate-100">
+                              {item.filename}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Backup SQLite (.db) · {(item.sizeBytes / 1024).toFixed(1)} KB ·{' '}
+                              {formatAcceptanceDateTime(item.createdAt)}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {currentOperator.role === 'admin' && (
+                              <button
+                                type="button"
+                                disabled={restoringBackup}
+                                onClick={() => {
+                                  setErrorMsg('');
+                                  setFeedback('');
+                                  setPendingRestore({
+                                    source: 'existing',
+                                    filename: item.filename,
+                                    folder: item.folder,
+                                    createdAt: item.createdAt,
+                                    sizeBytes: item.sizeBytes,
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1 rounded-md border border-amber-300/80 bg-amber-50/70 px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 dark:hover:bg-amber-900/50 whitespace-nowrap"
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Ripristina</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={downloadingFile === item.filename}
+                              onClick={() => void handleDownloadBackup(item)}
+                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 whitespace-nowrap"
+                            >
+                              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>
+                                {downloadingFile === item.filename ? 'Scarico...' : 'Scarica'}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 ) : (
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Nessun file di salvataggio presente nella cartella «{autoBackup.destinationFolder}».
+                    Nessun file di backup SQLite (<span className="font-mono">.db</span>) presente nella cartella «{autoBackup.destinationFolder}».
                   </p>
                 )}
               </div>
@@ -1744,10 +2379,66 @@ export function AppSettingsModal({
               </div>
             </section>
           )}
+
+          {/* Section: Stati Riparazione e Contatori Rapidi */}
+          {activeSection === 'stati' && (
+            <RepairStatusesSettingsPanel
+              settings={settings}
+              onSaveSettings={onSaveSettings}
+              onFeedback={setFeedback}
+              onError={setErrorMsg}
+            />
+          )}
+
+          {/* Section: Condizioni Ricevute (Accettazione e Riparazione) */}
+          {activeSection === 'condizioni' && (
+            <ReceiptConditionsSettingsPanel
+              settings={settings}
+              onSaveSettings={onSaveSettings}
+              onFeedback={setFeedback}
+              onError={setErrorMsg}
+            />
+          )}
+
+          {/* Section: Gestione schede di riparazione */}
+          {activeSection === 'schede' && (
+            <RepairSheetsManagementPanel
+              repairs={repairs}
+              statuses={settings.statuses}
+              shopName={settings.shopName}
+              onRepairsChanged={async () => {
+                if (onDatabaseRestored) {
+                  await onDatabaseRestored();
+                }
+              }}
+            />
+          )}
+
+          {/* Section: Gestione memoria e salute dell'app */}
+          {activeSection === 'memoria' && (
+            <AppMemoryHealthPanel
+              onRefreshWorkspace={onDatabaseRestored}
+              onRefreshBackupInfo={onRefreshBackupInfo}
+              onFeedback={setFeedback}
+              onError={setErrorMsg}
+            />
+          )}
+
+          {/* Section: Gestione Licenze e Seriali */}
+          {activeSection === 'licenze' && (
+            <LicenseManagementPanel
+              isAdmin={currentOperator.role === 'admin'}
+              shopName={settings.shopName}
+              initialStatus={licenseStatus}
+              onLicenseStatusChanged={onLicenseStatusChanged}
+            />
+          )}
+            </div>
+          </div>
         </div>
 
-        {/* Footer */}
-        <div className="flex items-center justify-between gap-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-5 py-3.5">
+        {/* Full-screen Footer */}
+        <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 sm:px-6">
           <span
             aria-live="polite"
             title={saving ? 'Salvataggio in corso...' : feedback}
@@ -1762,8 +2453,30 @@ export function AppSettingsModal({
           >
             Fatto
           </button>
-        </div>
+        </footer>
       </div>
-    </div>
+
+      <FolderBrowserModal
+        open={folderBrowserOpen}
+        initialPath={
+          folderBrowserTarget === 'media'
+            ? backupInfo?.mediaFolderPath || undefined
+            : backupInfo?.resolvedFolderPath || undefined
+        }
+        onSelect={(selectedPath) => {
+          const target = folderBrowserTarget;
+          if (target === 'media') {
+            updateAutoBackupDraft({ mediaFolder: selectedPath });
+          } else {
+            updateAutoBackupDraft({ destinationFolder: selectedPath });
+          }
+          setFolderBrowserTarget(null);
+          setFeedback(
+            `Cartella ${target === 'media' ? 'media' : 'backup'} selezionata: "${selectedPath}". Premi «Salva impostazioni SQLite» per confermare.`
+          );
+        }}
+        onClose={() => setFolderBrowserTarget(null)}
+      />
+    </>
   );
 }

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { DevicePhoto, RepairAttachment } from '../../shared/types';
 import { api } from '../utils/api';
+import { copyTextToClipboard } from '../utils/clipboard';
 
 interface QrPhotoCaptureModalProps {
   open: boolean;
@@ -50,6 +51,8 @@ export function QrPhotoCaptureModal({
   const [qrImageUrl, setQrImageUrl] = useState('');
   const [remainingMs, setRemainingMs] = useState(0);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [showManualLink, setShowManualLink] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
   const [maxPhotos, setMaxPhotos] = useState(20);
   const [sessionUploadedIds, setSessionUploadedIds] = useState<string[]>([]);
 
@@ -168,6 +171,18 @@ export function QrPhotoCaptureModal({
     };
   }, [open, sessionToken, repairId, isAttachmentsTarget]);
 
+  useEffect(() => {
+    if (!open) setShowManualLink(false);
+  }, [open]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
   if (!open) return null;
 
   const sessionUploadedSet = new Set(sessionUploadedIds);
@@ -178,12 +193,19 @@ export function QrPhotoCaptureModal({
 
   const handleCopyLink = async () => {
     if (!photoUrl) return;
-    try {
-      await navigator.clipboard.writeText(photoUrl);
+    const ok = await copyTextToClipboard(photoUrl);
+    if (ok) {
+      setShowManualLink(false);
       setCopiedLink(true);
-      window.setTimeout(() => setCopiedLink(false), 2000);
-    } catch {
-      // Ignore if clipboard blocked
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedLink(false);
+        copyTimerRef.current = null;
+      }, 2200);
+    } else {
+      setShowManualLink(true);
     }
   };
 
@@ -376,6 +398,22 @@ export function QrPhotoCaptureModal({
           >
             <span>{newlyReceivedPhotos.length > 0 ? 'Fine' : 'Chiudi'}</span>
           </button>
+          {showManualLink && photoUrl && (
+            <div className="w-full rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/35 p-2.5 text-left">
+              <p className="mb-1 text-[11px] font-semibold text-amber-900 dark:text-amber-200">
+                Copia automatica bloccata: seleziona il link e premi Ctrl+C.
+              </p>
+              <input
+                type="text"
+                readOnly
+                value={photoUrl}
+                onFocus={(e) => e.currentTarget.select()}
+                onClick={(e) => e.currentTarget.select()}
+                aria-label="Link manuale acquisizione foto"
+                className="w-full rounded border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 px-2 py-1 font-mono text-[11px] text-slate-800 dark:text-slate-200"
+              />
+            </div>
+          )}
         </div>
       </div>
     </div>

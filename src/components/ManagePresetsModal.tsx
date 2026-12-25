@@ -94,6 +94,16 @@ export function ManagePresetsModal({
     await commitPresets(items, nextHidden);
   };
 
+  const handleShowAll = async () => {
+    if (visibleCount === items.length) return;
+    await commitPresets(items, []);
+  };
+
+  const handleHideAll = async () => {
+    if (visibleCount === 0) return;
+    await commitPresets(items, [...items]);
+  };
+
   const handleConfirmRename = async (index: number) => {
     const clean = editingValue.trim().replace(/\s+/g, ' ').toLocaleUpperCase('it-IT');
     if (!clean) {
@@ -203,11 +213,33 @@ export function ManagePresetsModal({
             </p>
           ) : (
             <div className="space-y-2">
-              <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 <span>{listHeading}</span>
-                <span className="font-mono tabular-nums">
-                  Visibili in scheda: {visibleCount} / {items.length}
-                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-mono tabular-nums mr-1">
+                    Visibili in scheda: {visibleCount} / {items.length}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="presets-show-all-btn"
+                    disabled={saving || visibleCount === items.length}
+                    onClick={() => void handleShowAll()}
+                    className="inline-flex h-6 items-center gap-1 rounded-md border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/80 dark:bg-emerald-950/40 px-2 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 transition-colors hover:bg-emerald-100/80 dark:hover:bg-emerald-950/70 disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+                  >
+                    <Eye className="h-3 w-3" aria-hidden="true" />
+                    <span>Mostra tutti</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="presets-hide-all-btn"
+                    disabled={saving || visibleCount === 0}
+                    onClick={() => void handleHideAll()}
+                    className="inline-flex h-6 items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-2 text-[11px] font-semibold text-slate-600 dark:text-slate-300 transition-colors hover:bg-slate-100 hover:text-slate-800 dark:hover:bg-slate-700 dark:hover:text-slate-100 disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
+                  >
+                    <EyeOff className="h-3 w-3" aria-hidden="true" />
+                    <span>Nascondi tutti</span>
+                  </button>
+                </div>
               </div>
 
               <ul className="divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800">

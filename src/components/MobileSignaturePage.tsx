@@ -76,6 +76,7 @@ export function MobileSignaturePage({ token }: MobileSignaturePageProps) {
   };
 
   const isOperatorSignature = info?.kind === 'operator';
+  const isUsedPurchaseSignature = info?.kind === 'used_purchase';
 
   return (
     <div
@@ -97,7 +98,9 @@ export function MobileSignaturePage({ token }: MobileSignaturePageProps) {
                 <p className="text-[11px] text-slate-300">
                   {isOperatorSignature
                     ? 'Firma digitale del tecnico'
-                    : 'Firma digitale accettazione riparazione'}
+                    : isUsedPurchaseSignature
+                      ? 'Firma digitale venditore — Acquisto usato'
+                      : 'Firma digitale accettazione riparazione'}
                 </p>
               </div>
             </div>
@@ -152,6 +155,14 @@ export function MobileSignaturePage({ token }: MobileSignaturePageProps) {
                     </span>{' '}
                     è stata inviata automaticamente al gestionale per la stampa delle ricevute. Puoi chiudere questa pagina.
                   </>
+                ) : isUsedPurchaseSignature ? (
+                  <>
+                    La firma del venditore{' '}
+                    <span className="font-semibold text-slate-900">
+                      {info?.customerDisplay || 'Venditore'}
+                    </span>{' '}
+                    è stata inviata automaticamente al modulo di acquisto usato. Puoi chiudere questa pagina.
+                  </>
                 ) : (
                   <>
                     La firma per la scheda{' '}
@@ -173,7 +184,11 @@ export function MobileSignaturePage({ token }: MobileSignaturePageProps) {
               <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700 space-y-1">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-slate-500">
-                    {isOperatorSignature ? 'Tecnico' : 'Cliente'}
+                    {isOperatorSignature
+                      ? 'Tecnico'
+                      : isUsedPurchaseSignature
+                        ? 'Venditore'
+                        : 'Cliente'}
                   </span>
                   <span className="font-semibold text-slate-900">{info.customerDisplay}</span>
                 </div>

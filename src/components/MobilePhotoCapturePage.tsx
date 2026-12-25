@@ -3,13 +3,27 @@ import {
   AlertCircle,
   Camera,
   CheckCircle2,
+  FileText,
   Images,
   Loader2,
   Smartphone,
 } from 'lucide-react';
+import { formatPhotoCaptureTimestamp } from '../../shared/logic';
 import type { DevicePhoto } from '../../shared/types';
 import { api, type PublicPhotoSessionInfo } from '../utils/api';
 import { compressMobilePhotoFile } from '../utils/photoCompress';
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('Impossibile leggere il file selezionato.'));
+    };
+    reader.onerror = () => reject(new Error('Errore durante la lettura del file.'));
+    reader.readAsDataURL(file);
+  });
+}
 
 interface MobilePhotoCapturePageProps {
   token: string;
@@ -59,6 +73,7 @@ export function MobilePhotoCapturePage({ token }: MobilePhotoCapturePageProps) {
     };
   }, [token]);
 
+  const isUsedPurchaseDoc = info?.target === 'used_purchase_document';
   const remainingSlots = Math.max(0, maxPhotos - totalOnRepair);
 
   const handleSelectedFiles = async (files: FileList | null) => {
@@ -68,30 +83,77 @@ export function MobilePhotoCapturePage({ token }: MobilePhotoCapturePageProps) {
 
     const currentRemaining = Math.max(0, maxPhotos - totalOnRepair);
     if (currentRemaining === 0) {
-      setUploadError(`Limite massimo raggiunto (${maxPhotos} foto per scheda).`);
+      setUploadError(
+        isUsedPurchaseDoc
+          ? `Limite massimo raggiunto (${maxPhotos} documenti per acquisto).`
+          : `Limite massimo raggiunto (${maxPhotos} foto per scheda).`
+      );
       return;
     }
 
-    const imageFiles = Array.from(files)
-      .filter((f) => f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name))
+    const acceptedFiles = Array.from(files)
+      .filter((f) => {
+        const isImg =
+          f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name);
+        const isPdf =
+          isUsedPurchaseDoc &&
+          (f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
+        return isImg || isPdf;
+      })
       .slice(0, currentRemaining);
 
-    if (imageFiles.length === 0) {
-      setUploadError('Seleziona almeno una foto valida.');
+    if (acceptedFiles.length === 0) {
+      setUploadError(
+        isUsedPurchaseDoc
+          ? 'Seleziona una foto valida oppure un file PDF del documento.'
+          : 'Seleziona almeno una foto valida.'
+      );
       return;
     }
 
     setUploading(true);
     let sentCount = 0;
     try {
-      for (let i = 0; i < imageFiles.length; i++) {
+      for (let i = 0; i < acceptedFiles.length; i++) {
+        const currentFile = acceptedFiles[i];
+        const isPdf =
+          currentFile.type === 'application/pdf' || /\.pdf$/i.test(currentFile.name);
         setUploadProgress(
-          imageFiles.length > 1
-            ? `Invio foto ${i + 1} di ${imageFiles.length}...`
-            : 'Compressione e invio foto...'
+          acceptedFiles.length > 1
+            ? `Invio ${isUsedPurchaseDoc ? 'file' : 'foto'} ${i + 1} di ${acceptedFiles.length}...`
+            : isPdf
+              ? 'Invio PDF in corso...'
+              : 'Compressione e invio foto...'
         );
-        const compressed = await compressMobilePhotoFile(imageFiles[i]);
-        const res = await api.submitPublicPhotos(token, [compressed]);
+
+        let payloadItem: { name: string; dataUrl: string; capturedAt?: string; timestamped?: boolean };
+        if (isPdf) {
+          if (currentFile.size > 10 * 1024 * 1024) {
+            throw new Error(`Il file "${currentFile.name}" supera i 10 MB consentiti.`);
+          }
+          const pdfDataUrl = await readFileAsDataUrl(currentFile);
+          payloadItem = {
+            name: currentFile.name || `documento-${Date.now()}.pdf`,
+            dataUrl: pdfDataUrl,
+          };
+        } else {
+          const shouldStampDateTime =
+            info.target !== 'attachments' && info.target !== 'used_purchase_document';
+          const captureDate =
+            typeof currentFile.lastModified === 'number' &&
+            Number.isFinite(currentFile.lastModified) &&
+            currentFile.lastModified > 0
+              ? new Date(currentFile.lastModified)
+              : new Date();
+          payloadItem = await compressMobilePhotoFile(
+            currentFile,
+            shouldStampDateTime
+              ? { watermarkTimestamp: formatPhotoCaptureTimestamp(captureDate) }
+              : undefined
+          );
+        }
+
+        const res = await api.submitPublicPhotos(token, [payloadItem]);
         sentCount += res.addedPhotos.length;
         setUploadedPhotos((prev) => [...prev, ...res.addedPhotos]);
         setTotalOnRepair(res.totalPhotos);
@@ -102,7 +164,7 @@ export function MobilePhotoCapturePage({ token }: MobilePhotoCapturePageProps) {
       setUploadError(
         err instanceof Error
           ? err.message
-          : 'Errore durante l’invio delle foto. Controlla la connessione e riprova.'
+          : 'Errore durante l’invio dei file. Controlla la connessione e riprova.'
       );
       if (sentCount > 0) {
         setLastBatchSuccessCount(sentCount);
@@ -133,9 +195,11 @@ export function MobilePhotoCapturePage({ token }: MobilePhotoCapturePageProps) {
                   {info?.shopName || 'Acquisizione Foto'}
                 </p>
                 <p className="text-[11px] text-slate-300">
-                  {info?.target === 'attachments'
-                    ? 'Allegati scheda · scontrini, fatture o foto'
-                    : 'Foto stato dispositivo · accettazione riparazione'}
+                  {isUsedPurchaseDoc
+                    ? 'Documento di riconoscimento · acquisto usato'
+                    : info?.target === 'attachments'
+                      ? 'Allegati scheda · scontrini, fatture o foto'
+                      : 'Foto stato dispositivo · accettazione riparazione'}
                 </p>
               </div>
             </div>
@@ -175,7 +239,9 @@ export function MobilePhotoCapturePage({ token }: MobilePhotoCapturePageProps) {
               {/* Minimal Ticket Summary */}
               <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700 space-y-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-500">Cliente</span>
+                  <span className="text-slate-500">
+                    {isUsedPurchaseDoc ? 'Venditore' : 'Cliente'}
+                  </span>
                   <span className="font-semibold text-slate-900">{info.customerDisplay}</span>
                 </div>
                 <div className="flex items-center justify-between gap-2">
@@ -183,7 +249,9 @@ export function MobilePhotoCapturePage({ token }: MobilePhotoCapturePageProps) {
                   <span className="font-semibold text-slate-900">{info.deviceLabel}</span>
                 </div>
                 <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/80">
-                  <span className="text-slate-500">Foto sulla scheda</span>
+                  <span className="text-slate-500">
+                    {isUsedPurchaseDoc ? 'Documenti caricati' : 'Foto sulla scheda'}
+                  </span>
                   <span
                     data-testid="mobile-photo-counter"
                     className="font-mono font-semibold tabular-nums text-slate-900"
@@ -193,7 +261,7 @@ export function MobilePhotoCapturePage({ token }: MobilePhotoCapturePageProps) {
                 </div>
               </div>
 
-              {/* Hidden mobile file inputs (rear camera + multi-select gallery) */}
+              {/* Hidden mobile file inputs (rear camera + multi-select gallery/files) */}
               <input
                 ref={cameraInputRef}
                 data-testid="mobile-camera-input"
@@ -207,7 +275,7 @@ export function MobilePhotoCapturePage({ token }: MobilePhotoCapturePageProps) {
                 ref={galleryInputRef}
                 data-testid="mobile-gallery-input"
                 type="file"
-                accept="image/*"
+                accept={isUsedPurchaseDoc ? 'image/*,application/pdf' : 'image/*'}
                 multiple
                 className="hidden"
                 onChange={(e) => void handleSelectedFiles(e.target.files)}
@@ -232,9 +300,13 @@ export function MobilePhotoCapturePage({ token }: MobilePhotoCapturePageProps) {
                       <>
                         <Camera className="h-5 w-5" aria-hidden="true" />
                         <span>
-                          {uploadedPhotos.length > 0
-                            ? 'Scatta un’altra foto'
-                            : 'Scatta foto con fotocamera'}
+                          {isUsedPurchaseDoc
+                            ? uploadedPhotos.length > 0
+                              ? 'Scatta un’altra foto (es. retro documento)'
+                              : 'Scatta foto del documento'
+                            : uploadedPhotos.length > 0
+                              ? 'Scatta un’altra foto'
+                              : 'Scatta foto con fotocamera'}
                         </span>
                       </>
                     )}
@@ -248,13 +320,19 @@ export function MobilePhotoCapturePage({ token }: MobilePhotoCapturePageProps) {
                     className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 active:bg-slate-100 disabled:opacity-60"
                   >
                     <Images className="h-4 w-4 text-blue-600" aria-hidden="true" />
-                    <span>Seleziona più foto dalla galleria ({remainingSlots} disponibili)</span>
+                    <span>
+                      {isUsedPurchaseDoc
+                        ? `Seleziona foto o PDF dalla galleria (${remainingSlots} disponibili)`
+                        : `Seleziona più foto dalla galleria (${remainingSlots} disponibili)`}
+                    </span>
                   </button>
 
                   <div className="flex items-start gap-2 text-xs text-slate-500 pt-0.5">
                     <Smartphone className="h-4 w-4 shrink-0 text-slate-400 mt-0.5" aria-hidden="true" />
                     <span>
-                      Ogni foto scattata o selezionata viene inviata subito alla scheda sul gestionale. Puoi scattare tutte le foto necessarie fino a {maxPhotos} foto totali.
+                      {isUsedPurchaseDoc
+                        ? `Scatta fronte e retro del documento o seleziona un PDF: i file appariranno automaticamente nel modulo acquisto usato (fino a ${maxPhotos} allegati).`
+                        : `Ogni foto scattata o selezionata viene inviata subito alla scheda sul gestionale. Puoi scattare tutte le foto necessarie fino a ${maxPhotos} foto totali.`}
                     </span>
                   </div>
                 </div>
@@ -263,7 +341,7 @@ export function MobilePhotoCapturePage({ token }: MobilePhotoCapturePageProps) {
                   role="status"
                   className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-center text-xs font-semibold text-amber-800"
                 >
-                  Limite massimo raggiunto ({maxPhotos} foto su questa scheda). Puoi chiudere questa pagina.
+                  Limite massimo raggiunto ({maxPhotos} {isUsedPurchaseDoc ? 'documenti' : 'foto'}). Puoi chiudere questa pagina.
                 </div>
               )}
 
@@ -283,19 +361,25 @@ export function MobilePhotoCapturePage({ token }: MobilePhotoCapturePageProps) {
                 >
                   <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
                   <span>
-                    {lastBatchSuccessCount === 1
-                      ? 'Foto inviata e allegata automaticamente alla scheda!'
-                      : `${lastBatchSuccessCount} foto inviate e allegate automaticamente alla scheda!`}
+                    {isUsedPurchaseDoc
+                      ? lastBatchSuccessCount === 1
+                        ? 'Documento inviato e allegato automaticamente al modulo!'
+                        : `${lastBatchSuccessCount} documenti inviati e allegati automaticamente al modulo!`
+                      : lastBatchSuccessCount === 1
+                        ? 'Foto inviata e allegata automaticamente alla scheda!'
+                        : `${lastBatchSuccessCount} foto inviate e allegate automaticamente alla scheda!`}
                   </span>
                 </div>
               )}
 
-              {/* Uploaded photos in this session */}
+              {/* Uploaded items in this session */}
               {uploadedPhotos.length > 0 && (
                 <div className="space-y-2 border-t border-slate-200 pt-4">
                   <div className="flex items-center justify-between">
                     <h2 className="text-xs font-bold uppercase tracking-wide text-slate-500">
-                      Foto inviate in questa sessione ({uploadedPhotos.length})
+                      {isUsedPurchaseDoc
+                        ? `Documenti inviati (${uploadedPhotos.length})`
+                        : `Foto inviate in questa sessione (${uploadedPhotos.length})`}
                     </h2>
                     <span className="text-[11px] font-medium text-emerald-700">
                       Sincronizzate
@@ -305,23 +389,36 @@ export function MobilePhotoCapturePage({ token }: MobilePhotoCapturePageProps) {
                     data-testid="mobile-uploaded-photos-grid"
                     className="grid grid-cols-3 gap-2"
                   >
-                    {uploadedPhotos.map((photo, idx) => (
-                      <div
-                        key={photo.id}
-                        className="relative aspect-square overflow-hidden rounded-xl border border-slate-200 bg-slate-100"
-                      >
-                        {photo.dataUrl ? (
-                          <img
-                            src={photo.dataUrl}
-                            alt={photo.name || `Foto inviata ${idx + 1}`}
-                            className="h-full w-full object-cover"
-                          />
-                        ) : null}
-                        <span className="absolute bottom-1 right-1 rounded bg-slate-900/75 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
-                          #{idx + 1}
-                        </span>
-                      </div>
-                    ))}
+                    {uploadedPhotos.map((photo, idx) => {
+                      const isPdf =
+                        photo.dataUrl?.toLowerCase().endsWith('.pdf') ||
+                        photo.dataUrl?.startsWith('data:application/pdf') ||
+                        /\.pdf$/i.test(photo.name || '');
+                      return (
+                        <div
+                          key={photo.id}
+                          className="relative aspect-square overflow-hidden rounded-xl border border-slate-200 bg-slate-100"
+                        >
+                          {isPdf ? (
+                            <div className="flex h-full w-full flex-col items-center justify-center gap-1 p-2 text-center text-rose-600">
+                              <FileText className="h-6 w-6" />
+                              <span className="line-clamp-2 text-[10px] font-semibold text-slate-700">
+                                {photo.name || 'PDF'}
+                              </span>
+                            </div>
+                          ) : photo.dataUrl ? (
+                            <img
+                              src={photo.dataUrl}
+                              alt={photo.name || `Foto inviata ${idx + 1}`}
+                              className="h-full w-full object-cover"
+                            />
+                          ) : null}
+                          <span className="absolute bottom-1 right-1 rounded bg-slate-900/75 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                            #{idx + 1}
+                          </span>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}

@@ -20,6 +20,7 @@ import {
   normalizeWhatsAppTemplates,
 } from '../../shared/logic';
 import type { RepairTicket, ShopSettings, WhatsAppTemplate } from '../../shared/types';
+import { copyTextToClipboard } from '../utils/clipboard';
 
 export function WhatsAppIcon({ className = 'h-4 w-4' }: { className?: string }) {
   return (
@@ -210,10 +211,10 @@ export function WhatsAppCommunicationModal({
   const handleCopyAndLog = async () => {
     const trimmed = messageText.trim();
     if (!trimmed) return;
-    try {
-      await navigator.clipboard.writeText(trimmed);
-    } catch {
-      // Fallback if clipboard blocked in iframe
+    const ok = await copyTextToClipboard(trimmed);
+    if (!ok) {
+      setSentFeedback('Copia automatica bloccata dal browser: seleziona il testo e premi Ctrl+C.');
+      return;
     }
     setCopiedFeedback(true);
     setSentFeedback('Messaggio copiato e registrato in cronologia.');
@@ -383,6 +384,7 @@ export function WhatsAppCommunicationModal({
                   <input
                     id="wa-tpl-title"
                     type="text"
+                    data-allow-braces="true"
                     value={editingTemplate.title}
                     onChange={(e) =>
                       setEditingTemplate((prev) =>
@@ -404,6 +406,7 @@ export function WhatsAppCommunicationModal({
                   <textarea
                     id="wa-tpl-body"
                     rows={5}
+                    data-allow-braces="true"
                     value={editingTemplate.body}
                     onChange={(e) =>
                       setEditingTemplate((prev) =>

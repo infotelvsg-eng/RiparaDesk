@@ -1,0 +1,17 @@
+{
+  "name": "RiparaSoft - Gestionale Riparazioni Smartphone",
+  "short_name": "RiparaSoft",
+  "description": "Gestionale multi-postazione in tempo reale per centri di riparazione smartphone.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "/assets/aistudio/Icona_Riparazione_Smartphone_Tecnologia_71c62f10.png",
+      "sizes": "1254x1254",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

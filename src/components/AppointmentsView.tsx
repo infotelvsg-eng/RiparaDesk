@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   BookUser,
   Calendar as CalendarIcon,
   Check,
@@ -21,21 +22,30 @@ import {
   buildAppointmentReminderWhatsAppMessage,
   buildWhatsAppUrl,
   COMPLETED_APPOINTMENT_RETENTION_HOURS,
+  composeCounterOrderCustomerName,
   findCustomerForAppointment,
   formatCustomerDirectoryDisplayName,
+  getAppointmentsPendingGoogleSync,
   getItalianDateInputValue,
+  splitCustomerFullName,
 } from '../../shared/logic';
 import type { Appointment, AppointmentStatus, Customer, RepairTicket } from '../../shared/types';
 import {
   deleteGoogleCalendarEvent,
+  getCachedGoogleCalendarEvents,
+  getGoogleCalendarState,
   getGoogleCalendarToken,
-  initGoogleCalendarAuth,
   listGoogleCalendarEvents,
+  setGoogleCalendarAutoSyncEnabled,
+  setSessionAutoSyncAuthorized,
   signInWithGoogleCalendar,
   signOutGoogleCalendar,
+  subscribeGoogleCalendarState,
   upsertGoogleCalendarEvent,
   type GoogleCalendarEventSummary,
+  type GoogleCalendarSessionState,
 } from '../utils/googleCalendar';
+import { copyTextToClipboard } from '../utils/clipboard';
 import { ConfirmDialog } from './ConfirmDialog';
 import { WhatsAppIcon } from './WhatsAppCommunicationModal';
 
@@ -48,6 +58,10 @@ interface AppointmentsViewProps {
   onDeleteAppointment: (appointment: Appointment) => void;
   onAcceptRepairFromAppointment: (appointment: Appointment) => Promise<void>;
   onOpenRepair: (repairId: string) => void;
+  externalSelectedDate?: string;
+  externalFocusNonce?: number;
+  onGoBack?: () => void;
+  backTargetLabel?: string;
 }
 
 const TIME_SLOTS = [
@@ -101,15 +115,36 @@ export function AppointmentsView({
   onDeleteAppointment,
   onAcceptRepairFromAppointment,
   onOpenRepair,
+  externalSelectedDate,
+  externalFocusNonce = 0,
+  onGoBack,
+  backTargetLabel = '',
 }: AppointmentsViewProps) {
   const todayIso = getItalianDateInputValue(new Date());
-  const [selectedDate, setSelectedDate] = useState<string>('');
+  const [selectedDate, setSelectedDate] = useState<string>(() =>
+    externalFocusNonce > 0 && externalSelectedDate ? externalSelectedDate : ''
+  );
   const [calendarMonth, setCalendarMonth] = useState(() => {
+    if (externalFocusNonce > 0 && externalSelectedDate) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(externalSelectedDate.trim());
+      if (m) return new Date(Number(m[1]), Number(m[2]) - 1, 1);
+    }
     const d = new Date();
     return new Date(d.getFullYear(), d.getMonth(), 1);
   });
+
+  useEffect(() => {
+    if (externalFocusNonce > 0 && externalSelectedDate) {
+      setSelectedDate(externalSelectedDate);
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(externalSelectedDate.trim());
+      if (m) {
+        setCalendarMonth(new Date(Number(m[1]), Number(m[2]) - 1, 1));
+      }
+    }
+  }, [externalSelectedDate, externalFocusNonce]);
   const [editing, setEditing] = useState<Partial<Appointment> | null>(null);
   const [customerMenuOpen, setCustomerMenuOpen] = useState(false);
+  const [activeCustomerOptionIndex, setActiveCustomerOptionIndex] = useState(-1);
   const customerFieldRef = useRef<HTMLDivElement | null>(null);
   const [saving, setSaving] = useState(false);
   const [completingId, setCompletingId] = useState<string | null>(null);
@@ -123,11 +158,25 @@ export function AppointmentsView({
   } | null>(null);
   const [copiedWaText, setCopiedWaText] = useState(false);
 
-  // Google Calendar state
-  const [googleConnected, setGoogleConnected] = useState<boolean>(() => Boolean(getGoogleCalendarToken()));
-  const [googleEmail, setGoogleEmail] = useState<string>('');
-  const [googleEvents, setGoogleEvents] = useState<GoogleCalendarEventSummary[]>([]);
+  const calendarMonthKey = `${calendarMonth.getFullYear()}-${String(
+    calendarMonth.getMonth() + 1
+  ).padStart(2, '0')}`;
+
+  // Google Calendar state (shared in-memory session across tab navigation)
+  const [googleState, setGoogleState] = useState<GoogleCalendarSessionState>(() =>
+    getGoogleCalendarState()
+  );
+  const googleConnected = googleState.connected;
+  const googleEmail = googleState.email;
+  const persistedGoogleEmail = googleState.persistedEmail;
+  const autoSyncEnabled = googleState.autoSyncEnabled;
+  const sessionAutoSyncAuthorized = googleState.sessionAutoSyncAuthorized;
+
+  const [googleEvents, setGoogleEvents] = useState<GoogleCalendarEventSummary[]>(() =>
+    getCachedGoogleCalendarEvents(calendarMonthKey)
+  );
   const [googleBusy, setGoogleBusy] = useState(false);
+  const [googleSyncMessage, setGoogleSyncMessage] = useState('');
   const [googleError, setGoogleError] = useState('');
   const [pendingConfirm, setPendingConfirm] = useState<{
     title: string;
@@ -135,20 +184,19 @@ export function AppointmentsView({
     confirmLabel: string;
     variant: 'primary' | 'danger';
     action: () => Promise<void>;
+    onCancelExtra?: () => void;
   } | null>(null);
 
+  const syncingIdsRef = useRef<Set<string>>(new Set());
+  const failedSyncIdsRef = useRef<Set<string>>(new Set());
+  const promptedAutoSyncRef = useRef<boolean>(false);
+  const lastAutoRefreshMsRef = useRef<number>(0);
+  const eventsFetchInFlightKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
-    const unsub = initGoogleCalendarAuth(
-      (user) => {
-        setGoogleConnected(true);
-        setGoogleEmail(user.email || '');
-      },
-      () => {
-        setGoogleConnected(false);
-        setGoogleEmail('');
-      }
-    );
-    return () => unsub();
+    return subscribeGoogleCalendarState((nextState) => {
+      setGoogleState(nextState);
+    });
   }, []);
 
   useEffect(() => {
@@ -186,21 +234,42 @@ export function AppointmentsView({
 
   const editingMatchedCustomer = useMemo(() => {
     if (!editing) return undefined;
+    const composedName = composeCounterOrderCustomerName(
+      editing.customerFirstName,
+      editing.customerLastName,
+      editing.customerName
+    );
     return findCustomerForAppointment(customers, {
       customerId: editing.customerId,
-      customerName: editing.customerName,
+      customerName: composedName,
+      customerFirstName: editing.customerFirstName,
+      customerLastName: editing.customerLastName,
       phone: editing.phone,
     });
   }, [customers, editing]);
 
   const filteredDirectoryCustomers = useMemo(() => {
-    const q = (editing?.customerName || '').trim().toLowerCase();
+    const lastQ = (editing?.customerLastName || '').trim().toLowerCase();
+    const firstQ = (editing?.customerFirstName || '').trim().toLowerCase();
+    const fallbackQ =
+      !lastQ && !firstQ ? (editing?.customerName || '').trim().toLowerCase() : '';
     const list = customers.filter((c) => {
-      if (!q) return true;
-      const fullFirstLast = `${c.firstName || ''} ${c.lastName || ''}`.trim().toLowerCase();
-      const fullLastFirst = `${c.lastName || ''} ${c.firstName || ''}`.trim().toLowerCase();
+      const cLast = (c.lastName || '').toLowerCase();
+      const cFirst = (c.firstName || '').toLowerCase();
+      const fullFirstLast = `${cFirst} ${cLast}`.trim();
+      const fullLastFirst = `${cLast} ${cFirst}`.trim();
       const phone = `${c.phone || ''} ${c.phone2 || ''}`.toLowerCase();
       const email = (c.email || '').toLowerCase();
+
+      if (lastQ && firstQ) {
+        const directMatch = cLast.includes(lastQ) && cFirst.includes(firstQ);
+        if (directMatch) return true;
+        const combined = `${fullFirstLast} ${fullLastFirst} ${phone} ${email}`;
+        return combined.includes(lastQ) && combined.includes(firstQ);
+      }
+
+      const q = lastQ || firstQ || fallbackQ;
+      if (!q) return true;
       return (
         fullFirstLast.includes(q) ||
         fullLastFirst.includes(q) ||
@@ -209,40 +278,215 @@ export function AppointmentsView({
       );
     });
     return list.slice(0, 8);
-  }, [customers, editing?.customerName]);
+  }, [customers, editing?.customerLastName, editing?.customerFirstName, editing?.customerName]);
+
+  const pendingSyncAppointments = useMemo(
+    () => getAppointmentsPendingGoogleSync(appointments),
+    [appointments]
+  );
+
+  const loadGoogleEvents = useCallback(async () => {
+    if (!getGoogleCalendarToken()) return;
+    if (eventsFetchInFlightKeyRef.current === calendarMonthKey) return;
+    eventsFetchInFlightKeyRef.current = calendarMonthKey;
+    setGoogleBusy(true);
+    setGoogleError('');
+    try {
+      const start = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), 1);
+      const end = new Date(
+        calendarMonth.getFullYear(),
+        calendarMonth.getMonth() + 1,
+        0,
+        23,
+        59,
+        59
+      );
+      const items = await listGoogleCalendarEvents(
+        start.toISOString(),
+        end.toISOString(),
+        calendarMonthKey
+      );
+      setGoogleEvents(items);
+      lastAutoRefreshMsRef.current = Date.now();
+    } catch (err) {
+      setGoogleError(err instanceof Error ? err.message : 'Errore caricamento Google Calendar');
+    } finally {
+      if (eventsFetchInFlightKeyRef.current === calendarMonthKey) {
+        eventsFetchInFlightKeyRef.current = null;
+      }
+      setGoogleBusy(false);
+    }
+  }, [calendarMonth, calendarMonthKey]);
+
+  const syncAppointmentsBatch = useCallback(
+    async (targets: Appointment[]) => {
+      if (!getGoogleCalendarToken() || targets.length === 0) return;
+      const queue = targets.filter((apt) => !syncingIdsRef.current.has(apt.id));
+      if (queue.length === 0) return;
+
+      for (const apt of queue) {
+        syncingIdsRef.current.add(apt.id);
+      }
+
+      setGoogleBusy(true);
+      setGoogleError('');
+      let syncedCount = 0;
+
+      try {
+        for (const apt of queue) {
+          if (!getGoogleCalendarToken()) break;
+          setGoogleSyncMessage(
+            queue.length > 1
+              ? `Sincronizzazione automatica ${syncedCount + 1}/${queue.length}...`
+              : 'Sincronizzazione su Google Calendar...'
+          );
+          try {
+            const created = await upsertGoogleCalendarEvent(apt, shopName);
+            await onSaveAppointment({
+              ...apt,
+              googleEventId: created.id,
+              googleSyncedAt: new Date().toISOString(),
+            });
+            failedSyncIdsRef.current.delete(apt.id);
+            syncedCount += 1;
+          } catch (err) {
+            failedSyncIdsRef.current.add(apt.id);
+            setGoogleError(
+              err instanceof Error ? err.message : 'Errore sincronizzazione Google Calendar'
+            );
+            if (!getGoogleCalendarToken()) break;
+          }
+        }
+        if (getGoogleCalendarToken()) {
+          await loadGoogleEvents();
+        }
+      } finally {
+        for (const apt of queue) {
+          syncingIdsRef.current.delete(apt.id);
+        }
+        setGoogleSyncMessage('');
+        setGoogleBusy(false);
+      }
+    },
+    [loadGoogleEvents, onSaveAppointment, shopName]
+  );
+
+  const requestEnableAutoSync = useCallback(
+    (targets: Appointment[]) => {
+      const count = targets.length;
+      setPendingConfirm({
+        title: 'Sincronizzazione automatica Google Calendar',
+        description:
+          count > 0
+            ? `Vuoi sincronizzare subito ${count} appuntament${
+                count === 1 ? 'o' : 'i'
+              } in sospeso e mantenere aggiornati in automatico tutti i nuovi appuntamenti e le modifiche sul tuo Google Calendar principale per questa sessione?`
+            : 'Vuoi mantenere sincronizzati in automatico tutti i nuovi appuntamenti e le modifiche sul tuo Google Calendar principale per questa sessione?',
+        confirmLabel: count > 0 ? 'Sincronizza e attiva auto-sync' : 'Attiva auto-sync',
+        variant: 'primary',
+        action: async () => {
+          failedSyncIdsRef.current.clear();
+          setSessionAutoSyncAuthorized(true);
+          if (targets.length > 0) {
+            await syncAppointmentsBatch(targets);
+          } else {
+            await loadGoogleEvents();
+          }
+        },
+        onCancelExtra: () => {
+          setGoogleCalendarAutoSyncEnabled(false);
+        },
+      });
+    },
+    [loadGoogleEvents, syncAppointmentsBatch]
+  );
+
+  // Immediately restore cached month events and auto-load from Google Calendar on connect or month switch
+  useEffect(() => {
+    setGoogleEvents(getCachedGoogleCalendarEvents(calendarMonthKey));
+    if (googleConnected) {
+      void loadGoogleEvents();
+    }
+  }, [calendarMonthKey, googleConnected, loadGoogleEvents]);
+
+  // Keep Google Calendar events automatically refreshed on window focus and every 2 minutes
+  useEffect(() => {
+    if (!googleConnected) return;
+
+    const refreshIfStale = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastAutoRefreshMsRef.current < 30_000) return;
+      void loadGoogleEvents();
+    };
+
+    window.addEventListener('focus', refreshIfStale);
+    document.addEventListener('visibilitychange', refreshIfStale);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadGoogleEvents();
+      }
+    }, 120_000);
+
+    return () => {
+      window.removeEventListener('focus', refreshIfStale);
+      document.removeEventListener('visibilitychange', refreshIfStale);
+      window.clearInterval(intervalId);
+    };
+  }, [googleConnected, loadGoogleEvents]);
+
+  // Upon connecting in a new session, prompt once to authorize automatic synchronization
+  useEffect(() => {
+    if (!googleConnected) {
+      promptedAutoSyncRef.current = false;
+      failedSyncIdsRef.current.clear();
+      return;
+    }
+    if (
+      autoSyncEnabled &&
+      !sessionAutoSyncAuthorized &&
+      !promptedAutoSyncRef.current &&
+      !pendingConfirm
+    ) {
+      promptedAutoSyncRef.current = true;
+      requestEnableAutoSync(pendingSyncAppointments);
+    }
+  }, [
+    autoSyncEnabled,
+    googleConnected,
+    pendingConfirm,
+    pendingSyncAppointments,
+    requestEnableAutoSync,
+    sessionAutoSyncAuthorized,
+  ]);
+
+  // Once session auto-sync is authorized, automatically push any pending/modified appointments
+  useEffect(() => {
+    if (!googleConnected || !autoSyncEnabled || !sessionAutoSyncAuthorized) return;
+    const toSync = pendingSyncAppointments.filter(
+      (apt) => !syncingIdsRef.current.has(apt.id) && !failedSyncIdsRef.current.has(apt.id)
+    );
+    if (toSync.length === 0) return;
+    void syncAppointmentsBatch(toSync);
+  }, [
+    autoSyncEnabled,
+    googleConnected,
+    pendingSyncAppointments,
+    sessionAutoSyncAuthorized,
+    syncAppointmentsBatch,
+  ]);
 
   const handleGoogleSignIn = async () => {
     setGoogleError('');
     try {
       const res = await signInWithGoogleCalendar();
       if (res) {
-        setGoogleConnected(true);
-        setGoogleEmail(res.user.email || '');
+        failedSyncIdsRef.current.clear();
         await loadGoogleEvents();
       }
     } catch (err) {
       setGoogleError(
         err instanceof Error ? err.message : 'Accesso a Google Calendar annullato o non riuscito'
       );
-    }
-  };
-
-  const loadGoogleEvents = async () => {
-    setGoogleBusy(true);
-    setGoogleError('');
-    try {
-      const start = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), 1);
-      const end = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + 1, 0, 23, 59, 59);
-      const items = await listGoogleCalendarEvents(start.toISOString(), end.toISOString());
-      setGoogleEvents(items);
-    } catch (err) {
-      if (!getGoogleCalendarToken()) {
-        setGoogleConnected(false);
-        setGoogleEmail('');
-      }
-      setGoogleError(err instanceof Error ? err.message : 'Errore caricamento Google Calendar');
-    } finally {
-      setGoogleBusy(false);
     }
   };
 
@@ -257,27 +501,8 @@ export function AppointmentsView({
       confirmLabel: apt.googleEventId ? 'Aggiorna su Google Calendar' : 'Sincronizza su Google Calendar',
       variant: 'primary',
       action: async () => {
-        setGoogleBusy(true);
-        setGoogleError('');
-        try {
-          const created = await upsertGoogleCalendarEvent(apt, shopName);
-          await onSaveAppointment({
-            ...apt,
-            googleEventId: created.id,
-            googleSyncedAt: new Date().toISOString(),
-          });
-          await loadGoogleEvents();
-        } catch (err) {
-          if (!getGoogleCalendarToken()) {
-            setGoogleConnected(false);
-            setGoogleEmail('');
-          }
-          setGoogleError(
-            err instanceof Error ? err.message : 'Errore sincronizzazione Google Calendar'
-          );
-        } finally {
-          setGoogleBusy(false);
-        }
+        failedSyncIdsRef.current.delete(apt.id);
+        await syncAppointmentsBatch([apt]);
       },
     });
   };
@@ -301,10 +526,6 @@ export function AppointmentsView({
           });
           await loadGoogleEvents();
         } catch (err) {
-          if (!getGoogleCalendarToken()) {
-            setGoogleConnected(false);
-            setGoogleEmail('');
-          }
           setGoogleError(
             err instanceof Error ? err.message : 'Errore rimozione evento Google Calendar'
           );
@@ -352,8 +573,15 @@ export function AppointmentsView({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing) return;
-    if (!editing.customerName?.trim()) {
-      setFormError('Inserisci il nome del cliente.');
+    const nextFirstName = (editing.customerFirstName || '').trim();
+    const nextLastName = (editing.customerLastName || '').trim();
+    const composedName = composeCounterOrderCustomerName(
+      nextFirstName,
+      nextLastName,
+      editing.customerName
+    );
+    if (!composedName) {
+      setFormError('Inserisci almeno il cognome o il nome del cliente.');
       return;
     }
     if (!editing.date) {
@@ -363,9 +591,15 @@ export function AppointmentsView({
     setFormError('');
     setSaving(true);
     try {
+      const normalizedEditing: Partial<Appointment> = {
+        ...editing,
+        customerFirstName: nextFirstName,
+        customerLastName: nextLastName,
+        customerName: composedName,
+      };
       const payload: Partial<Appointment> = editing.id
-        ? editing
-        : { ...editing, status: 'confermato' };
+        ? normalizedEditing
+        : { ...normalizedEditing, status: 'confermato' };
       const saved = await onSaveAppointment(payload);
       setEditing(null);
       setCopiedWaText(false);
@@ -374,6 +608,15 @@ export function AppointmentsView({
         phone: saved.phone || '',
         message: buildAppointmentReminderWhatsAppMessage(saved, shopName),
       });
+      if (
+        googleConnected &&
+        autoSyncEnabled &&
+        sessionAutoSyncAuthorized &&
+        saved.status !== 'annullato'
+      ) {
+        failedSyncIdsRef.current.delete(saved.id);
+        void syncAppointmentsBatch([saved]);
+      }
     } catch (err) {
       setFormError(
         err instanceof Error ? err.message : 'Impossibile salvare l’appuntamento'
@@ -388,7 +631,11 @@ export function AppointmentsView({
     setActionError('');
     setCompletingId(apt.id);
     try {
-      await onSaveAppointment({ ...apt, status: 'completato' });
+      const saved = await onSaveAppointment({ ...apt, status: 'completato' });
+      if (googleConnected && autoSyncEnabled && sessionAutoSyncAuthorized) {
+        failedSyncIdsRef.current.delete(saved.id);
+        void syncAppointmentsBatch([saved]);
+      }
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : 'Impossibile completare l’appuntamento'
@@ -416,14 +663,121 @@ export function AppointmentsView({
   };
 
   const handleSelectDirectoryCustomer = (customer: Customer) => {
-    const displayName = formatCustomerDirectoryDisplayName(customer);
+    const nextFirstName = (customer.firstName || '').trim();
+    const nextLastName = (customer.lastName || '').trim();
+    const displayName =
+      composeCounterOrderCustomerName(
+        nextFirstName,
+        nextLastName,
+        formatCustomerDirectoryDisplayName(customer)
+      ) || formatCustomerDirectoryDisplayName(customer);
     setEditing((prev) => ({
       ...prev,
       customerId: customer.id,
+      customerLastName: nextLastName,
+      customerFirstName: nextFirstName,
       customerName: displayName,
       phone: customer.phone || customer.phone2 || prev?.phone || '',
     }));
     setCustomerMenuOpen(false);
+    setActiveCustomerOptionIndex(-1);
+  };
+
+  const handleCustomerNamePartChange = (
+    part: 'customerLastName' | 'customerFirstName',
+    value: string
+  ) => {
+    setEditing((p) => {
+      const nextLastName = part === 'customerLastName' ? value : p?.customerLastName || '';
+      const nextFirstName = part === 'customerFirstName' ? value : p?.customerFirstName || '';
+      const nextFullName = composeCounterOrderCustomerName(nextFirstName, nextLastName);
+      const matched = findCustomerForAppointment(customers, {
+        customerName: nextFullName,
+        customerFirstName: nextFirstName,
+        customerLastName: nextLastName,
+        phone: p?.phone,
+      });
+      return {
+        ...p,
+        customerLastName: nextLastName,
+        customerFirstName: nextFirstName,
+        customerName: nextFullName,
+        customerId: matched?.id,
+        phone:
+          matched && !p?.phone?.trim()
+            ? matched.phone || matched.phone2 || ''
+            : p?.phone || '',
+      };
+    });
+    setCustomerMenuOpen(true);
+    setActiveCustomerOptionIndex(-1);
+  };
+
+  const handleCustomerFieldKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown') {
+      if (filteredDirectoryCustomers.length === 0) return;
+      e.preventDefault();
+      if (!customerMenuOpen) {
+        setCustomerMenuOpen(true);
+        setActiveCustomerOptionIndex(0);
+      } else {
+        setActiveCustomerOptionIndex((prev) =>
+          prev + 1 >= filteredDirectoryCustomers.length ? 0 : prev + 1
+        );
+      }
+      return;
+    }
+    if (e.key === 'ArrowUp') {
+      if (!customerMenuOpen || filteredDirectoryCustomers.length === 0) return;
+      e.preventDefault();
+      setActiveCustomerOptionIndex((prev) =>
+        prev <= 0 ? filteredDirectoryCustomers.length - 1 : prev - 1
+      );
+      return;
+    }
+    if (e.key === 'Enter' && customerMenuOpen && activeCustomerOptionIndex >= 0) {
+      const selected = filteredDirectoryCustomers[activeCustomerOptionIndex];
+      if (selected) {
+        e.preventDefault();
+        handleSelectDirectoryCustomer(selected);
+      }
+      return;
+    }
+    if (e.key === 'Escape' && customerMenuOpen) {
+      e.preventDefault();
+      setCustomerMenuOpen(false);
+      setActiveCustomerOptionIndex(-1);
+    }
+  };
+
+  const openEditAppointment = (apt: Appointment) => {
+    setFormError('');
+    setCustomerMenuOpen(false);
+    setActiveCustomerOptionIndex(-1);
+    const matched = findCustomerForAppointment(customers, apt);
+    const hasExplicitSplit = Boolean(
+      apt.customerFirstName?.trim() || apt.customerLastName?.trim()
+    );
+    const fallbackSplit = splitCustomerFullName(apt.customerName);
+    const resolvedFirstName = hasExplicitSplit
+      ? (apt.customerFirstName || '').trim()
+      : matched
+        ? (matched.firstName || '').trim()
+        : fallbackSplit.firstName;
+    const resolvedLastName = hasExplicitSplit
+      ? (apt.customerLastName || '').trim()
+      : matched
+        ? (matched.lastName || '').trim()
+        : fallbackSplit.lastName;
+    setEditing({
+      ...apt,
+      customerId: apt.customerId || matched?.id,
+      customerFirstName: resolvedFirstName,
+      customerLastName: resolvedLastName,
+      customerName:
+        composeCounterOrderCustomerName(resolvedFirstName, resolvedLastName, apt.customerName) ||
+        apt.customerName,
+    });
   };
 
   return (
@@ -431,11 +785,27 @@ export function AppointmentsView({
       {/* Top Bar: New Appointment + Google Calendar Integration */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
         <div className="flex flex-wrap items-center gap-3">
+          {onGoBack && (
+            <button
+              type="button"
+              data-testid="appointments-back-btn"
+              onClick={onGoBack}
+              title={backTargetLabel ? `Torna a ${backTargetLabel}` : 'Torna allo step precedente'}
+              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-amber-300 dark:border-amber-700/80 bg-amber-50/80 dark:bg-amber-950/40 px-3 text-sm font-semibold text-amber-800 dark:text-amber-200 transition-colors hover:bg-amber-100/80 dark:hover:bg-amber-950/70 whitespace-nowrap"
+            >
+              <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>Indietro</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
               setFormError('');
+              setCustomerMenuOpen(false);
+              setActiveCustomerOptionIndex(-1);
               setEditing({
+                customerLastName: '',
+                customerFirstName: '',
                 customerName: '',
                 phone: '',
                 deviceModel: '',
@@ -445,7 +815,7 @@ export function AppointmentsView({
                 status: 'confermato',
               });
             }}
-            className="inline-flex h-10 items-center gap-2 rounded-lg bg-[var(--app-accent)] px-4 text-sm font-semibold text-white hover:bg-[var(--app-accent-hover)] whitespace-nowrap"
+            className="inline-flex h-10 items-center gap-2 rounded-lg border border-amber-300 dark:border-amber-700/80 bg-amber-50/80 dark:bg-amber-950/40 px-4 text-sm font-semibold text-amber-800 dark:text-amber-200 transition-colors hover:bg-amber-100/80 dark:hover:bg-amber-950/70 whitespace-nowrap"
           >
             <Plus className="h-4 w-4" aria-hidden="true" />
             <span>Nuovo appuntamento</span>
@@ -464,34 +834,81 @@ export function AppointmentsView({
 
         <div className="flex flex-wrap items-center gap-2.5">
           {!googleConnected ? (
-            <button
-              type="button"
-              onClick={() => void handleGoogleSignIn()}
-              className="gsi-material-button"
-            >
-              <div className="gsi-material-button-icon">
-                <svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" style={{ display: 'block' }}>
-                  <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
-                  <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
-                  <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
-                  <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
-                </svg>
-              </div>
-              <span>Sign in with Google</span>
-            </button>
+            <>
+              {persistedGoogleEmail && (
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  Account salvato: <strong className="font-semibold text-slate-700 dark:text-slate-200">{persistedGoogleEmail}</strong>
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={googleState.isSigningIn}
+                onClick={() => void handleGoogleSignIn()}
+                className="gsi-material-button"
+              >
+                <div className="gsi-material-button-icon">
+                  <svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" style={{ display: 'block' }}>
+                    <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+                    <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+                    <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+                    <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+                  </svg>
+                </div>
+                <span>
+                  {googleState.isSigningIn ? 'Connessione Google...' : 'Sign in with Google'}
+                </span>
+              </button>
+            </>
           ) : (
             <>
               <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
                 Google Calendar collegato{googleEmail ? ` (${googleEmail})` : ''}
+                {googleSyncMessage
+                  ? ` · ${googleSyncMessage}`
+                  : googleState.lastEventsSyncedAt
+                    ? ` · Agg. ${new Date(googleState.lastEventsSyncedAt).toLocaleTimeString('it-IT', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}`
+                    : ''}
               </span>
               <button
                 type="button"
                 disabled={googleBusy}
-                onClick={() => void loadGoogleEvents()}
+                onClick={() => {
+                  if (autoSyncEnabled && sessionAutoSyncAuthorized) {
+                    setGoogleCalendarAutoSyncEnabled(false);
+                  } else {
+                    requestEnableAutoSync(pendingSyncAppointments);
+                  }
+                }}
+                className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors ${
+                  autoSyncEnabled && sessionAutoSyncAuthorized
+                    ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/80'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+                }`}
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  {autoSyncEnabled && sessionAutoSyncAuthorized
+                    ? 'Auto-sync attivo'
+                    : pendingSyncAppointments.length > 0
+                      ? `Attiva auto-sync (${pendingSyncAppointments.length})`
+                      : 'Attiva auto-sync'}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={googleBusy}
+                onClick={() => {
+                  failedSyncIdsRef.current.clear();
+                  void loadGoogleEvents();
+                }}
+                title="Aggiorna eventi da Google Calendar"
                 className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${googleBusy ? 'animate-spin' : ''}`} aria-hidden="true" />
-                <span>Aggiorna Calendar</span>
+                <span>Aggiorna</span>
               </button>
               <button
                 type="button"
@@ -523,50 +940,71 @@ export function AppointmentsView({
             {editing.id ? 'Modifica Appuntamento' : 'Fissa Nuovo Appuntamento'}
           </h3>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <div ref={customerFieldRef} className="relative">
-              <div className="flex items-center justify-between gap-2">
-                <label
-                  htmlFor="apt-name"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
-                >
-                  Nome Cliente *
-                </label>
-                {customers.length > 0 && (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                    <BookUser className="h-3 w-3" aria-hidden="true" />
-                    <span>Rubrica ({customers.length})</span>
-                  </span>
-                )}
+            <div ref={customerFieldRef} className="relative sm:col-span-2">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <div className="flex min-h-[16px] items-center justify-between gap-2">
+                    <label
+                      htmlFor="apt-lastname"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      Cognome *
+                    </label>
+                  </div>
+                  <input
+                    id="apt-lastname"
+                    data-testid="apt-customer-lastname"
+                    type="text"
+                    required={!editing.customerFirstName?.trim()}
+                    autoComplete="off"
+                    value={editing.customerLastName || ''}
+                    onFocus={() => {
+                      setCustomerMenuOpen(true);
+                      setActiveCustomerOptionIndex(-1);
+                    }}
+                    onKeyDown={handleCustomerFieldKeyDown}
+                    onChange={(e) =>
+                      handleCustomerNamePartChange('customerLastName', e.target.value)
+                    }
+                    placeholder="Cerca in rubrica o cognome..."
+                    className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <div className="flex min-h-[16px] items-center justify-between gap-2">
+                    <label
+                      htmlFor="apt-firstname"
+                      className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                    >
+                      Nome *
+                    </label>
+                    {customers.length > 0 && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        <BookUser className="h-3 w-3" aria-hidden="true" />
+                        <span>Rubrica ({customers.length})</span>
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    id="apt-firstname"
+                    data-testid="apt-customer-firstname"
+                    type="text"
+                    required={!editing.customerLastName?.trim()}
+                    autoComplete="off"
+                    value={editing.customerFirstName || ''}
+                    onFocus={() => {
+                      setCustomerMenuOpen(true);
+                      setActiveCustomerOptionIndex(-1);
+                    }}
+                    onKeyDown={handleCustomerFieldKeyDown}
+                    onChange={(e) =>
+                      handleCustomerNamePartChange('customerFirstName', e.target.value)
+                    }
+                    placeholder="Cerca in rubrica o nome..."
+                    className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
+                  />
+                </div>
               </div>
-              <input
-                id="apt-name"
-                type="text"
-                required
-                autoComplete="off"
-                value={editing.customerName || ''}
-                onFocus={() => setCustomerMenuOpen(true)}
-                onChange={(e) => {
-                  const nextName = e.target.value;
-                  setEditing((p) => {
-                    const matched = findCustomerForAppointment(customers, {
-                      customerName: nextName,
-                      phone: p?.phone,
-                    });
-                    return {
-                      ...p,
-                      customerName: nextName,
-                      customerId: matched?.id,
-                      phone:
-                        matched && !p?.phone?.trim()
-                          ? matched.phone || matched.phone2 || ''
-                          : p?.phone || '',
-                    };
-                  });
-                  setCustomerMenuOpen(true);
-                }}
-                placeholder="Cerca in rubrica o inserisci nuovo cliente..."
-                className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
-              />
 
               {customerMenuOpen && filteredDirectoryCustomers.length > 0 && (
                 <div
@@ -576,13 +1014,15 @@ export function AppointmentsView({
                   <p className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
                     Clienti in rubrica
                   </p>
-                  {filteredDirectoryCustomers.map((c) => {
+                  {filteredDirectoryCustomers.map((c, idx) => {
                     const label = formatCustomerDirectoryDisplayName(c) || 'Cliente senza nome';
                     const isSelected = editingMatchedCustomer?.id === c.id;
+                    const isHighlighted = activeCustomerOptionIndex === idx;
                     return (
                       <button
                         key={c.id}
                         type="button"
+                        onMouseEnter={() => setActiveCustomerOptionIndex(idx)}
                         onMouseDown={(e) => {
                           e.preventDefault();
                           handleSelectDirectoryCustomer(c);
@@ -590,7 +1030,9 @@ export function AppointmentsView({
                         className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors ${
                           isSelected
                             ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-900 dark:text-emerald-200'
-                            : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            : isHighlighted
+                              ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100'
+                              : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
                         }`}
                       >
                         <div className="min-w-0">
@@ -610,7 +1052,9 @@ export function AppointmentsView({
                 </div>
               )}
 
-              {editing.customerName?.trim() && (
+              {(editing.customerLastName?.trim() ||
+                editing.customerFirstName?.trim() ||
+                editing.customerName?.trim()) && (
                 <p
                   data-testid="apt-rubrica-sync-status"
                   className={`mt-1 text-[11px] font-medium ${
@@ -704,7 +1148,7 @@ export function AppointmentsView({
                 </select>
               </div>
             )}
-            <div className="sm:col-span-2 lg:col-span-3">
+            <div className={editing.id ? 'sm:col-span-2 lg:col-span-2' : 'sm:col-span-2 lg:col-span-3'}>
               <label htmlFor="apt-reason" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                 Motivo dell’appuntamento
               </label>
@@ -976,10 +1420,7 @@ export function AppointmentsView({
                       )}
                       <button
                         type="button"
-                        onClick={() => {
-                          setFormError('');
-                          setEditing(apt);
-                        }}
+                        onClick={() => openEditAppointment(apt)}
                         aria-label={`Modifica appuntamento ${apt.customerName}`}
                         className="rounded-md border border-slate-200 dark:border-slate-700 p-1.5 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
                       >
@@ -1008,7 +1449,11 @@ export function AppointmentsView({
         description={pendingConfirm?.description || ''}
         confirmLabel={pendingConfirm?.confirmLabel || 'Conferma'}
         variant={pendingConfirm?.variant || 'primary'}
-        onCancel={() => setPendingConfirm(null)}
+        onCancel={() => {
+          const onCancelExtra = pendingConfirm?.onCancelExtra;
+          setPendingConfirm(null);
+          if (onCancelExtra) onCancelExtra();
+        }}
         onConfirm={() => {
           const act = pendingConfirm?.action;
           setPendingConfirm(null);
@@ -1151,13 +1596,11 @@ export function AppointmentsView({
                   onClick={async () => {
                     const text = waReminderPopup.message.trim();
                     if (!text) return;
-                    try {
-                      await navigator.clipboard.writeText(text);
-                    } catch {
-                      // Ignore clipboard restrictions inside iframe
+                    const ok = await copyTextToClipboard(text);
+                    if (ok) {
+                      setCopiedWaText(true);
+                      setTimeout(() => setCopiedWaText(false), 2000);
                     }
-                    setCopiedWaText(true);
-                    setTimeout(() => setCopiedWaText(false), 2000);
                   }}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50"
                 >

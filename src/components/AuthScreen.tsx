@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react';
-import { Lock, ShieldCheck, Smartphone, UserCheck } from 'lucide-react';
+import { Lock, ShieldCheck, UserCheck } from 'lucide-react';
 import type { Operator } from '../../shared/types';
 import { api } from '../utils/api';
 
 interface AuthScreenProps {
   needsSetup: boolean;
   shopName: string;
+  sessionNotice?: string;
   onAuthenticated: (operator: Operator, token: string) => Promise<void> | void;
 }
 
-export function AuthScreen({ needsSetup, shopName, onAuthenticated }: AuthScreenProps) {
+export function AuthScreen({ needsSetup, shopName, sessionNotice, onAuthenticated }: AuthScreenProps) {
   const [mode, setMode] = useState<'setup' | 'login'>(needsSetup ? 'setup' : 'login');
   const [displayName, setDisplayName] = useState('');
   const [username, setUsername] = useState('');
@@ -44,12 +45,16 @@ export function AuthScreen({ needsSetup, shopName, onAuthenticated }: AuthScreen
     <div className="flex min-h-screen items-center justify-center bg-slate-100 dark:bg-slate-950 px-4 py-12 transition-colors">
       <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 shadow-sm">
         <div className="flex items-center gap-3 border-b border-slate-100 dark:border-slate-800 pb-6">
-          <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-[var(--app-accent)] text-white">
-            <Smartphone className="h-5 w-5" aria-hidden="true" />
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl">
+            <img
+              src="/assets/aistudio/Icona_Riparazione_Smartphone_Tecnologia_71c62f10.png"
+              alt={`Icona ${shopName || 'RiparaSoft'}`}
+              className="h-full w-full object-contain"
+            />
           </div>
           <div>
             <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              {shopName || 'RiparaDesk'}
+              {shopName || 'RiparaSoft'}
             </h1>
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
               {mode === 'setup'
@@ -68,6 +73,16 @@ export function AuthScreen({ needsSetup, shopName, onAuthenticated }: AuthScreen
             <p className="mt-1 opacity-90">
               Crea le credenziali dell’amministratore principale per proteggere l’accesso alle schede e al database locale sul NAS.
             </p>
+          </div>
+        )}
+
+        {sessionNotice && mode === 'login' && (
+          <div
+            role="status"
+            data-testid="auth-session-notice"
+            className="mt-5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 px-4 py-3 text-xs font-medium text-amber-800 dark:text-amber-200"
+          >
+            {sessionNotice}
           </div>
         )}
 

@@ -92,8 +92,18 @@ function escapeHtmlText(value: string): string {
     .replace(/"/g, '&quot;');
 }
 
+export type ReceiptPaperFormat = 'a4' | 'thermal80mm';
+
+export const THERMAL_80MM_PAGE_WIDTH_MM = 80;
+export const THERMAL_80MM_PRINT_MARGIN_MM = 1.5;
+export const THERMAL_80MM_PRINTABLE_WIDTH_MM =
+  THERMAL_80MM_PAGE_WIDTH_MM - THERMAL_80MM_PRINT_MARGIN_MM * 2;
+
 export interface PrintViaSystemOptions {
   autoFitA4?: boolean;
+  paperFormat?: ReceiptPaperFormat;
+  marginMm?: number;
+  orientation?: 'portrait' | 'landscape';
 }
 
 export async function printElementViaSystemPrinter(
@@ -105,16 +115,31 @@ export async function printElementViaSystemPrinter(
     return 'blocked';
   }
 
-  const autoFitA4 = options?.autoFitA4 !== false;
+  const paperFormat: ReceiptPaperFormat = options?.paperFormat ?? 'a4';
+  const isThermal80mm = paperFormat === 'thermal80mm';
+  const orientation = !isThermal80mm && options?.orientation === 'landscape' ? 'landscape' : 'portrait';
+  const thermalMarginMm =
+    typeof options?.marginMm === 'number' && Number.isFinite(options.marginMm)
+      ? Math.min(10, Math.max(0, options.marginMm))
+      : THERMAL_80MM_PRINT_MARGIN_MM;
+  const thermalPrintableWidthMm = Math.max(58, THERMAL_80MM_PAGE_WIDTH_MM - thermalMarginMm * 2);
+  const a4MarginMm =
+    typeof options?.marginMm === 'number' && Number.isFinite(options.marginMm)
+      ? Math.min(25, Math.max(0, options.marginMm))
+      : A4_PRINT_MARGIN_MM;
+  const autoFitA4 = !isThermal80mm && orientation === 'portrait' && options?.autoFitA4 !== false;
 
   const iframe = document.createElement('iframe');
   iframe.setAttribute('aria-hidden', 'true');
+  iframe.setAttribute('sandbox', 'allow-same-origin allow-modals');
   iframe.title = documentTitle;
   iframe.style.position = 'fixed';
   iframe.style.right = '0';
   iframe.style.bottom = '0';
-  iframe.style.width = `${A4_PAGE_WIDTH_MM}mm`;
-  iframe.style.height = `${A4_PAGE_HEIGHT_MM}mm`;
+  iframe.style.width = isThermal80mm
+    ? `${THERMAL_80MM_PAGE_WIDTH_MM}mm`
+    : `${A4_PAGE_WIDTH_MM}mm`;
+  iframe.style.height = isThermal80mm ? '220mm' : `${A4_PAGE_HEIGHT_MM}mm`;
   iframe.style.opacity = '0';
   iframe.style.pointerEvents = 'none';
   iframe.style.border = '0';
@@ -140,18 +165,42 @@ export async function printElementViaSystemPrinter(
     const safeTitle = escapeHtmlText(documentTitle);
     const clonedMarkup = element.outerHTML;
 
-    iframeDoc.open();
-    iframeDoc.write(`<!doctype html>
-<html lang="it">
-  <head>
-    <meta charset="utf-8" />
-    <base href="${escapeHtmlText(window.location.origin)}/" />
-    <title>${safeTitle}</title>
-    ${stylesHtml}
-    <style>
+    const pageStyles = isThermal80mm
+      ? `
       @page {
-        size: A4 portrait;
-        margin: ${A4_PRINT_MARGIN_MM}mm;
+        size: ${THERMAL_80MM_PAGE_WIDTH_MM}mm auto;
+        margin: ${thermalMarginMm}mm;
+      }
+      html, body {
+        width: ${thermalPrintableWidthMm}mm !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        background: #ffffff !important;
+        color: #000000 !important;
+        color-scheme: light !important;
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+      .no-print {
+        display: none !important;
+      }
+      .print-avoid-break {
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+      .thermal-80mm-print-root {
+        width: ${thermalPrintableWidthMm}mm !important;
+        max-width: ${thermalPrintableWidthMm}mm !important;
+        margin: 0 auto !important;
+        padding: 0 !important;
+        background: #ffffff !important;
+        color: #000000 !important;
+      }
+      `
+      : `
+      @page {
+        size: A4 ${orientation};
+        margin: ${a4MarginMm}mm;
       }
       html, body {
         margin: 0 !important;
@@ -181,16 +230,30 @@ export async function printElementViaSystemPrinter(
         width: ${A4_PRINTABLE_WIDTH_MM}mm;
         transform-origin: top center;
       }
-    </style>
-  </head>
-  <body>
-    <div class="a4-print-root">
+      `;
+
+    const bodyMarkup = isThermal80mm
+      ? `<div class="thermal-80mm-print-root">${clonedMarkup}</div>`
+      : `<div class="a4-print-root">
       <div class="a4-print-clip" id="a4-print-clip">
         <div class="a4-print-content" id="a4-print-content">
           ${clonedMarkup}
         </div>
       </div>
-    </div>
+    </div>`;
+
+    iframeDoc.open();
+    iframeDoc.write(`<!doctype html>
+<html lang="it">
+  <head>
+    <meta charset="utf-8" />
+    <base href="${escapeHtmlText(window.location.origin)}/" />
+    <title>${safeTitle}</title>
+    ${stylesHtml}
+    <style>${pageStyles}</style>
+  </head>
+  <body>
+    ${bodyMarkup}
   </body>
 </html>`);
     iframeDoc.close();
@@ -223,17 +286,36 @@ export async function printElementViaSystemPrinter(
 
     let beforePrintFired = false;
     let cleaned = false;
-    const safeCleanup = () => {
-      if (cleaned) return;
-      cleaned = true;
-      cleanup();
-    };
+    let afterPrintTimerId: ReturnType<typeof setTimeout> | null = null;
+    let fallbackTimerId: ReturnType<typeof setTimeout> | null = null;
 
     const handleBeforePrint = () => {
       beforePrintFired = true;
     };
+    const safeCleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (afterPrintTimerId !== null) {
+        clearTimeout(afterPrintTimerId);
+        afterPrintTimerId = null;
+      }
+      if (fallbackTimerId !== null) {
+        clearTimeout(fallbackTimerId);
+        fallbackTimerId = null;
+      }
+      try {
+        iframeWin.removeEventListener('beforeprint', handleBeforePrint);
+        iframeWin.removeEventListener('afterprint', handleAfterPrint);
+      } catch {
+        // Ignore if iframe window is already detached
+      }
+      cleanup();
+    };
     const handleAfterPrint = () => {
-      setTimeout(safeCleanup, 200);
+      if (afterPrintTimerId !== null) {
+        clearTimeout(afterPrintTimerId);
+      }
+      afterPrintTimerId = setTimeout(safeCleanup, 200);
     };
 
     iframeWin.addEventListener('beforeprint', handleBeforePrint);
@@ -245,7 +327,7 @@ export async function printElementViaSystemPrinter(
     const elapsedMs = performance.now() - startedAt;
 
     // Fallback cleanup if afterprint doesn't fire (e.g. blocked or older browsers)
-    setTimeout(safeCleanup, 60_000);
+    fallbackTimerId = setTimeout(safeCleanup, 60_000);
 
     // If native print dialog actually opened, either beforeprint fired or print() blocked synchronously
     if (beforePrintFired || elapsedMs >= 60) {

@@ -1,8 +1,19 @@
-import { toSentenceCaseText } from '../../shared/logic';
+import {
+  inspectBlockedDatabaseCharacters,
+  toSentenceCaseText,
+  type SafeDatabaseTextOptions,
+} from '../../shared/logic';
 
 const SENTENCE_CASE_INPUT_TYPES = new Set(['', 'text', 'search', 'tel']);
 const LOWERCASE_INPUT_TYPES = new Set(['email']);
+const SANITIZE_TEXT_INPUT_TYPES = new Set(['', 'text', 'search', 'tel', 'email', 'url']);
 const SELECTION_SUPPORTED_TYPES = new Set(['', 'text', 'search', 'tel', 'url']);
+
+export const BLOCKED_CHAR_EVENT_NAME = 'riparasoft:blocked-char';
+
+export interface BlockedCharEventDetail {
+  blockedChars: string[];
+}
 
 export type InputCaseMode = 'sentence' | 'lower';
 
@@ -33,6 +44,49 @@ export function getElementCaseMode(target: EventTarget | null): InputCaseMode | 
   return null;
 }
 
+function getElementSanitizeOptions(target: EventTarget | null): SafeDatabaseTextOptions | null {
+  if (!target || typeof target !== 'object') return null;
+
+  if (target instanceof HTMLTextAreaElement) {
+    if (target.readOnly || target.disabled) return null;
+    const inRepairForm = Boolean(target.closest('[data-repair-form="true"]'));
+    return {
+      multiline: true,
+      strictTicketMode: inRepairForm && target.dataset.allowPathChars !== 'true',
+      allowUnlockSymbols: target.dataset.allowUnlockSymbols === 'true',
+      allowBraces: target.dataset.allowBraces === 'true',
+    };
+  }
+
+  if (target instanceof HTMLInputElement) {
+    if (target.readOnly || target.disabled) return null;
+    const type = (target.getAttribute('type') || 'text').trim().toLowerCase();
+    if (!SANITIZE_TEXT_INPUT_TYPES.has(type)) return null;
+    const inRepairForm = Boolean(target.closest('[data-repair-form="true"]'));
+    return {
+      multiline: false,
+      strictTicketMode: inRepairForm && target.dataset.allowPathChars !== 'true',
+      allowUnlockSymbols: target.dataset.allowUnlockSymbols === 'true',
+      allowBraces: target.dataset.allowBraces === 'true',
+    };
+  }
+
+  return null;
+}
+
+function notifyBlockedCharacters(blockedChars: string[]): void {
+  if (blockedChars.length === 0 || typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent<BlockedCharEventDetail>(BLOCKED_CHAR_EVENT_NAME, {
+        detail: { blockedChars },
+      })
+    );
+  } catch {
+    // Ignore event dispatch errors in restricted environments
+  }
+}
+
 function canUseSelectionRange(el: HTMLInputElement | HTMLTextAreaElement): boolean {
   if (el instanceof HTMLTextAreaElement) return true;
   const type = (el.getAttribute('type') || 'text').trim().toLowerCase();
@@ -52,13 +106,13 @@ function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: strin
   }
 }
 
-export function applyCaseRuleToElement(
+function applyValuePreservingCaret(
   el: HTMLInputElement | HTMLTextAreaElement,
-  mode: InputCaseMode
+  nextValue: string,
+  sanitizeOpts?: SafeDatabaseTextOptions
 ): boolean {
   const current = el.value;
-  const converted = mode === 'lower' ? toLowercaseText(current) : toSentenceCaseText(current);
-  if (converted === current) return false;
+  if (nextValue === current) return false;
 
   let start: number | null = null;
   let end: number | null = null;
@@ -74,14 +128,26 @@ export function applyCaseRuleToElement(
     }
   }
 
-  // Use native prototype setter so React's internal _valueTracker keeps the
-  // previous value and reliably dispatches onChange with the converted string.
-  setNativeValue(el, converted);
+  let adjustedStart = start;
+  let adjustedEnd = end;
+  if (supportsSelection && start !== null && end !== null && sanitizeOpts) {
+    const cleanPrefix = inspectBlockedDatabaseCharacters(
+      current.slice(0, start),
+      sanitizeOpts
+    ).sanitized;
+    const removedBeforeStart = Math.max(0, start - cleanPrefix.length);
+    adjustedStart = Math.max(0, start - removedBeforeStart);
+    adjustedEnd = Math.max(adjustedStart, end - removedBeforeStart);
+  }
 
-  if (supportsSelection && start !== null && end !== null) {
+  // Use native prototype setter so React's internal _valueTracker keeps the
+  // previous value and reliably dispatches onChange with the sanitized/converted string.
+  setNativeValue(el, nextValue);
+
+  if (supportsSelection && adjustedStart !== null && adjustedEnd !== null) {
     try {
-      const clampedStart = Math.min(start, converted.length);
-      const clampedEnd = Math.min(end, converted.length);
+      const clampedStart = Math.min(adjustedStart, nextValue.length);
+      const clampedEnd = Math.min(adjustedEnd, nextValue.length);
       el.setSelectionRange(clampedStart, clampedEnd);
     } catch {
       // Ignore browsers/types where restoring selection is unsupported
@@ -91,35 +157,82 @@ export function applyCaseRuleToElement(
   return true;
 }
 
+export function applyCaseRuleToElement(
+  el: HTMLInputElement | HTMLTextAreaElement,
+  mode: InputCaseMode
+): boolean {
+  const current = el.value;
+  const converted = mode === 'lower' ? toLowercaseText(current) : toSentenceCaseText(current);
+  return applyValuePreservingCaret(el, converted);
+}
+
+function applySanitizeAndCaseToElement(el: HTMLInputElement | HTMLTextAreaElement): boolean {
+  const sanitizeOpts = getElementSanitizeOptions(el);
+  const caseMode = getElementCaseMode(el);
+
+  let next = el.value;
+  if (sanitizeOpts) {
+    const inspected = inspectBlockedDatabaseCharacters(next, sanitizeOpts);
+    next = inspected.sanitized;
+    if (inspected.hadBlockedChars) {
+      notifyBlockedCharacters(inspected.blockedChars);
+    }
+  }
+
+  if (caseMode) {
+    next = caseMode === 'lower' ? toLowercaseText(next) : toSentenceCaseText(next);
+  }
+
+  return applyValuePreservingCaret(el, next, sanitizeOpts ?? undefined);
+}
+
 /**
  * Installs a document-level capture interceptor:
+ * - Blocks characters that can cause crashes or read/write errors in the database/export files
+ *   (NULL bytes, C0/C1 control chars, invalid UTF-16 surrogates, Bidi overrides, and inside
+ *   repair ticket forms also `< > \ ` { } |`), notifying the user immediately.
  * - Email fields (type="email") always convert typed/pasted text to lowercase.
  * - Text-entry inputs and textareas automatically capitalize the first letter
  *   and the first letter after each period '.', while allowing manual uppercase anywhere.
- * - Password fields, non-text inputs, URLs, and data-preserve-case="true" inputs are untouched.
  */
 export function installGlobalSentenceCaseRule(): () => void {
+  const handleBeforeInput = (event: Event) => {
+    const inputEvent = event as InputEvent;
+    if (inputEvent.isComposing) return;
+    if (typeof inputEvent.data !== 'string' || inputEvent.data.length === 0) return;
+    const sanitizeOpts = getElementSanitizeOptions(event.target);
+    if (!sanitizeOpts) return;
+
+    const inspected = inspectBlockedDatabaseCharacters(inputEvent.data, sanitizeOpts);
+    if (inspected.hadBlockedChars && inspected.sanitized.length === 0) {
+      // Block single disallowed keystroke before it ever reaches the DOM
+      inputEvent.preventDefault();
+      notifyBlockedCharacters(inspected.blockedChars);
+    }
+  };
+
   const handleInput = (event: Event) => {
     if ((event as InputEvent).isComposing) return;
-    const mode = getElementCaseMode(event.target);
-    if (!mode) return;
-    applyCaseRuleToElement(event.target as HTMLInputElement | HTMLTextAreaElement, mode);
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return;
+    applySanitizeAndCaseToElement(target);
   };
 
   const handleCompositionEnd = (event: Event) => {
-    const mode = getElementCaseMode(event.target);
-    if (!mode) return;
-    const target = event.target as HTMLInputElement | HTMLTextAreaElement;
-    const changed = applyCaseRuleToElement(target, mode);
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return;
+    const changed = applySanitizeAndCaseToElement(target);
     if (changed) {
       target.dispatchEvent(new Event('input', { bubbles: true }));
     }
   };
 
+  document.addEventListener('beforeinput', handleBeforeInput, true);
   document.addEventListener('input', handleInput, true);
   document.addEventListener('compositionend', handleCompositionEnd, true);
 
   return () => {
+    document.removeEventListener('beforeinput', handleBeforeInput, true);
     document.removeEventListener('input', handleInput, true);
     document.removeEventListener('compositionend', handleCompositionEnd, true);
   };
@@ -127,4 +240,3 @@ export function installGlobalSentenceCaseRule(): () => void {
 
 // Backward-compatible alias
 export const installGlobalUppercaseRule = installGlobalSentenceCaseRule;
-
