@@ -24,7 +24,6 @@ import {
   extractLanIpv4Addresses,
   formatLanStartupBanner,
   openUrlInDefaultBrowser,
-  resolveSmartphoneBaseOrigin,
 } from './server/lan';
 import {
   canLaunchNativeFolderPicker,
@@ -33,12 +32,13 @@ import {
   openNativeOsFolderPicker,
 } from './server/folderPicker';
 import {
-  buildPatternSessionUrls,
+  buildRemoteQrSessionUrls,
   createRemoteCustomerTunnelManager,
   isPrivateOrLocalHostname,
   normalizePublicBaseUrl,
   REMOTE_CLIENT_IP_HEADER,
   REMOTE_GATEWAY_SECRET_HEADER,
+  type RemoteQrTokenParam,
 } from './server/remoteTunnel';
 import type {
   Appointment,
@@ -1544,8 +1544,24 @@ async function startServer() {
     }
   };
 
+  const resolvePublicClientIp = (req: express.Request): string => {
+    const rawRemoteAddr = req.socket.remoteAddress || '';
+    const isLoopbackPeer =
+      rawRemoteAddr === '127.0.0.1' ||
+      rawRemoteAddr === '::1' ||
+      rawRemoteAddr === '::ffff:127.0.0.1';
+    const trustedRemoteIp =
+      isLoopbackPeer &&
+      req.headers[REMOTE_GATEWAY_SECRET_HEADER] === remoteTunnelManager.gatewaySecret &&
+      typeof req.headers[REMOTE_CLIENT_IP_HEADER] === 'string' &&
+      req.headers[REMOTE_CLIENT_IP_HEADER].trim().length > 0
+        ? req.headers[REMOTE_CLIENT_IP_HEADER].trim()
+        : null;
+    return trustedRemoteIp || req.ip || rawRemoteAddr || 'unknown';
+  };
+
   const checkPublicSignatureRateLimit = (req: express.Request, res: express.Response): boolean => {
-    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const ip = resolvePublicClientIp(req);
     const nowMs = Date.now();
     const bucket = publicSigRateMap.get(ip);
     if (!bucket || nowMs > bucket.resetAt) {
@@ -1572,28 +1588,70 @@ async function startServer() {
     return f || l || 'Cliente';
   };
 
-    const getSmartphoneBaseOrigin = (reqObj: express.Request): string => {
-      const forwardedProto = String(reqObj.headers['x-forwarded-proto'] || '')
-        .split(',')[0]
-        ?.trim();
-      const proto =
-        forwardedProto === 'https' || forwardedProto === 'http'
-          ? forwardedProto
-          : reqObj.protocol || 'http';
-      const forwardedHost = String(reqObj.headers['x-forwarded-host'] || '')
-        .split(',')[0]
-        ?.trim();
-      const host = forwardedHost || reqObj.get('host') || `127.0.0.1:${PORT}`;
-      const lanIps = extractLanIpv4Addresses(os.networkInterfaces());
-      return resolveSmartphoneBaseOrigin({
-        requestOrigin: `${proto}://${host}`,
-        publicAppUrl: process.env.PUBLIC_APP_URL,
-        lanIps,
-        port: PORT,
-      });
-    };
+  const resolveRemoteQrSessionUrls = async (
+    reqObj: express.Request,
+    tokenParam: RemoteQrTokenParam,
+    token: string
+  ) => {
+    const forwardedProto = String(reqObj.headers['x-forwarded-proto'] || '')
+      .split(',')[0]
+      ?.trim()
+      .toLowerCase();
+    const proto =
+      forwardedProto === 'https' || forwardedProto === 'http'
+        ? forwardedProto
+        : reqObj.protocol || 'http';
+    const hostHeader = String(reqObj.headers['x-forwarded-host'] || reqObj.headers.host || '')
+      .split(',')[0]
+      ?.trim();
+    const requestOrigin = hostHeader ? `${proto}://${hostHeader}` : `http://localhost:${PORT}`;
+    const lanIps = extractLanIpv4Addresses(os.networkInterfaces());
+    const configuredPublicOrigin = normalizePublicBaseUrl(process.env.PUBLIC_APP_URL);
 
-  app.post('/api/repairs/:id/signature-session', requireAuth, (req, res) => {
+    let requestHostname = 'localhost';
+    let requestIsHttps = false;
+    try {
+      const parsedOrigin = new URL(requestOrigin);
+      requestHostname = parsedOrigin.hostname;
+      requestIsHttps = parsedOrigin.protocol === 'https:';
+    } catch {
+      // Keep default loopback fallback
+    }
+
+    const needsTunnel =
+      !configuredPublicOrigin && (!requestIsHttps || isPrivateOrLocalHostname(requestHostname));
+    const tunnelResult = needsTunnel
+      ? await remoteTunnelManager.ensurePublicUrl()
+      : { url: null as string | null, error: undefined as string | undefined };
+
+    const urlInfo = buildRemoteQrSessionUrls({
+      tokenParam,
+      token,
+      requestOrigin,
+      lanIp: lanIps[0],
+      port: PORT,
+      configuredPublicOrigin,
+      tunnelBaseUrl: tunnelResult.url,
+      remoteError: tunnelResult.error,
+    });
+
+    let mobileOrigin = requestOrigin;
+    try {
+      mobileOrigin = new URL(urlInfo.primaryUrl).origin;
+    } catch {
+      // Keep fallback
+    }
+
+    return {
+      remoteUrl: urlInfo.remoteUrl,
+      lanUrl: urlInfo.lanUrl,
+      remoteMode: urlInfo.remoteMode,
+      ...(urlInfo.remoteError ? { remoteError: urlInfo.remoteError } : {}),
+      mobileOrigin,
+    };
+  };
+
+  app.post('/api/repairs/:id/signature-session', requireAuth, async (req, res) => {
     pruneSignatureSessions();
     const repair = db.getData().repairs.find((r) => r.id === req.params.id);
     if (!repair) {
@@ -1617,12 +1675,13 @@ async function startServer() {
       completed: false,
     };
     signatureSessions.set(token, record);
+    const qrUrls = await resolveRemoteQrSessionUrls(req, 'signToken', record.token);
     res.status(201).json({
       token: record.token,
       repairId: record.repairId,
       ticketNumber: repair.ticketNumber,
       expiresAt: record.expiresAt,
-      mobileOrigin: getSmartphoneBaseOrigin(req),
+      ...qrUrls,
     });
   });
 
@@ -1784,7 +1843,7 @@ async function startServer() {
   });
 
   // Technician QR signature session routes (Admin only)
-  app.post('/api/operators/signature-session', requireAuth, requireAdmin, (req, res) => {
+  app.post('/api/operators/signature-session', requireAuth, requireAdmin, async (req, res) => {
     pruneSignatureSessions();
     const rawOperatorId = typeof req.body?.operatorId === 'string' ? req.body.operatorId.trim() : '';
     const rawOperatorName =
@@ -1824,12 +1883,13 @@ async function startServer() {
       completed: false,
     };
     signatureSessions.set(token, record);
+    const qrUrls = await resolveRemoteQrSessionUrls(req, 'signToken', record.token);
     res.status(201).json({
       token: record.token,
       operatorId: record.operatorId,
       operatorName: record.operatorName,
       expiresAt: record.expiresAt,
-      mobileOrigin: getSmartphoneBaseOrigin(req),
+      ...qrUrls,
     });
   });
 
@@ -1864,7 +1924,7 @@ async function startServer() {
   });
 
   // Used device seller QR signature session routes (authenticated operator)
-  app.post('/api/used-purchases/signature-session', requireAuth, (req, res) => {
+  app.post('/api/used-purchases/signature-session', requireAuth, async (req, res) => {
     pruneSignatureSessions();
     const rawUsedPurchaseId =
       typeof req.body?.usedPurchaseId === 'string' ? req.body.usedPurchaseId.trim().slice(0, 80) : '';
@@ -1919,13 +1979,14 @@ async function startServer() {
       completed: false,
     };
     signatureSessions.set(token, record);
+    const qrUrls = await resolveRemoteQrSessionUrls(req, 'signToken', record.token);
     res.status(201).json({
       token: record.token,
       usedPurchaseId: record.usedPurchaseId,
       sellerName: resolvedSellerName,
       deviceLabel: resolvedDeviceLabel,
       expiresAt: record.expiresAt,
-      mobileOrigin: getSmartphoneBaseOrigin(req),
+      ...qrUrls,
     });
   });
 
@@ -2191,7 +2252,7 @@ async function startServer() {
   };
 
   const checkPublicPhotoRateLimit = (req: express.Request, res: express.Response): boolean => {
-    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const ip = resolvePublicClientIp(req);
     const nowMs = Date.now();
     const bucket = publicPhotoRateMap.get(ip);
     if (!bucket || nowMs > bucket.resetAt) {
@@ -2211,7 +2272,7 @@ async function startServer() {
     return true;
   };
 
-  app.post('/api/repairs/:id/photo-session', requireAuth, (req, res) => {
+  app.post('/api/repairs/:id/photo-session', requireAuth, async (req, res) => {
     prunePhotoSessions();
     const repair = db.getData().repairs.find((r) => r.id === req.params.id);
     if (!repair) {
@@ -2241,6 +2302,7 @@ async function startServer() {
       target === 'attachments'
         ? repair.attachments?.length ?? 0
         : repair.aestheticPhotos?.length ?? 0;
+    const qrUrls = await resolveRemoteQrSessionUrls(req, 'photoToken', record.token);
     res.status(201).json({
       token: record.token,
       repairId: record.repairId,
@@ -2249,7 +2311,7 @@ async function startServer() {
       expiresAt: record.expiresAt,
       existingCount,
       maxPhotos: MAX_DEVICE_PHOTOS,
-      mobileOrigin: getSmartphoneBaseOrigin(req),
+      ...qrUrls,
     });
   });
 
@@ -2298,7 +2360,7 @@ async function startServer() {
   });
 
   // Used-purchase identity document upload via smartphone QR code (works for drafts & saved records)
-  app.post('/api/used-purchases/document-session', requireAuth, (req, res) => {
+  app.post('/api/used-purchases/document-session', requireAuth, async (req, res) => {
     prunePhotoSessions();
     const rawUsedPurchaseId =
       typeof req.body?.usedPurchaseId === 'string' ? req.body.usedPurchaseId.trim() : '';
@@ -2346,13 +2408,14 @@ async function startServer() {
       uploadedIds: [],
     };
     photoSessions.set(token, record);
+    const qrUrls = await resolveRemoteQrSessionUrls(req, 'photoToken', record.token);
     res.status(201).json({
       token: record.token,
       target: record.target,
       expiresAt: record.expiresAt,
       existingCount,
       maxPhotos: MAX_USED_PURCHASE_DOCUMENTS,
-      mobileOrigin: getSmartphoneBaseOrigin(req),
+      ...qrUrls,
     });
   });
 
@@ -2805,7 +2868,7 @@ async function startServer() {
     }
   };
 
-  app.post('/api/repairs/:id/aesthetic-proof-session', requireAuth, (req, res) => {
+  app.post('/api/repairs/:id/aesthetic-proof-session', requireAuth, async (req, res) => {
     pruneAestheticProofSessions();
     const repair = db.getData().repairs.find((r) => r.id === req.params.id);
     if (!repair) {
@@ -2816,12 +2879,13 @@ async function startServer() {
     // Reuse an existing active token for the same repair if it still has >24h validity
     for (const rec of aestheticProofSessions.values()) {
       if (rec.repairId === repair.id && rec.expiresAt - nowMs > 24 * 60 * 60 * 1000) {
+        const qrUrls = await resolveRemoteQrSessionUrls(req, 'proofToken', rec.token);
         res.status(200).json({
           token: rec.token,
           repairId: rec.repairId,
           ticketNumber: repair.ticketNumber,
           expiresAt: rec.expiresAt,
-          mobileOrigin: getSmartphoneBaseOrigin(req),
+          ...qrUrls,
         });
         return;
       }
@@ -2834,12 +2898,13 @@ async function startServer() {
       expiresAt: nowMs + AESTHETIC_PROOF_TTL_MS,
     };
     aestheticProofSessions.set(token, record);
+    const qrUrls = await resolveRemoteQrSessionUrls(req, 'proofToken', record.token);
     res.status(201).json({
       token: record.token,
       repairId: record.repairId,
       ticketNumber: repair.ticketNumber,
       expiresAt: record.expiresAt,
-      mobileOrigin: getSmartphoneBaseOrigin(req),
+      ...qrUrls,
     });
   });
 
@@ -2938,19 +3003,7 @@ async function startServer() {
   };
 
   const checkPublicPatternRateLimit = (req: express.Request, res: express.Response): boolean => {
-    const rawRemoteAddr = req.socket.remoteAddress || '';
-    const isLoopbackPeer =
-      rawRemoteAddr === '127.0.0.1' ||
-      rawRemoteAddr === '::1' ||
-      rawRemoteAddr === '::ffff:127.0.0.1';
-    const trustedRemoteIp =
-      isLoopbackPeer &&
-      req.headers[REMOTE_GATEWAY_SECRET_HEADER] === remoteTunnelManager.gatewaySecret &&
-      typeof req.headers[REMOTE_CLIENT_IP_HEADER] === 'string' &&
-      req.headers[REMOTE_CLIENT_IP_HEADER].trim().length > 0
-        ? req.headers[REMOTE_CLIENT_IP_HEADER].trim()
-        : null;
-    const ip = trustedRemoteIp || req.ip || rawRemoteAddr || 'unknown';
+    const ip = resolvePublicClientIp(req);
     const nowMs = Date.now();
     const bucket = publicPatternRateMap.get(ip);
     if (!bucket || nowMs > bucket.resetAt) {
@@ -2993,56 +3046,13 @@ async function startServer() {
     };
     patternSessions.set(token, record);
 
-    const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
-      .split(',')[0]
-      ?.trim()
-      .toLowerCase();
-    const proto =
-      forwardedProto === 'https' || forwardedProto === 'http'
-        ? forwardedProto
-        : req.protocol || 'http';
-    const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '')
-      .split(',')[0]
-      ?.trim();
-    const requestOrigin = hostHeader ? `${proto}://${hostHeader}` : `http://localhost:${PORT}`;
-    const lanIps = extractLanIpv4Addresses(os.networkInterfaces());
-    const configuredPublicOrigin = normalizePublicBaseUrl(process.env.PUBLIC_APP_URL);
-
-    let requestHostname = 'localhost';
-    let requestIsHttps = false;
-    try {
-      const parsedOrigin = new URL(requestOrigin);
-      requestHostname = parsedOrigin.hostname;
-      requestIsHttps = parsedOrigin.protocol === 'https:';
-    } catch {
-      // Keep default loopback fallback
-    }
-
-    const needsTunnel =
-      !configuredPublicOrigin && (!requestIsHttps || isPrivateOrLocalHostname(requestHostname));
-    const tunnelResult = needsTunnel
-      ? await remoteTunnelManager.ensurePublicUrl()
-      : { url: null as string | null, error: undefined as string | undefined };
-
-    const urlInfo = buildPatternSessionUrls({
-      token: record.token,
-      requestOrigin,
-      lanIp: lanIps[0],
-      port: PORT,
-      configuredPublicOrigin,
-      tunnelBaseUrl: tunnelResult.url,
-      remoteError: tunnelResult.error,
-    });
-
+    const qrUrls = await resolveRemoteQrSessionUrls(req, 'patternToken', record.token);
     res.status(201).json({
       token: record.token,
       repairId: record.repairId,
       ticketNumber: repair.ticketNumber,
       expiresAt: record.expiresAt,
-      remoteUrl: urlInfo.remoteUrl,
-      lanUrl: urlInfo.lanUrl,
-      remoteMode: urlInfo.remoteMode,
-      ...(urlInfo.remoteError ? { remoteError: urlInfo.remoteError } : {}),
+      ...qrUrls,
     });
   });
 

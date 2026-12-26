@@ -13,6 +13,8 @@ import {
 import type { DevicePhoto, RepairAttachment } from '../../shared/types';
 import { api } from '../utils/api';
 import { copyTextToClipboard } from '../utils/clipboard';
+import { resolveQrSessionLink, type QrRemoteMode } from '../utils/qrSessionUrl';
+import { QrRemoteStatusBadge } from './QrRemoteStatusBadge';
 
 interface QrPhotoCaptureModalProps {
   open: boolean;
@@ -48,6 +50,8 @@ export function QrPhotoCaptureModal({
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [expiresAt, setExpiresAt] = useState<number | null>(null);
   const [photoUrl, setPhotoUrl] = useState('');
+  const [remoteMode, setRemoteMode] = useState<QrRemoteMode | null>(null);
+  const [remoteNotice, setRemoteNotice] = useState('');
   const [qrImageUrl, setQrImageUrl] = useState('');
   const [remainingMs, setRemainingMs] = useState(0);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -66,12 +70,12 @@ export function QrPhotoCaptureModal({
     if (!repairId) return;
     setLoadingQr(true);
     setQrError('');
+    setRemoteNotice('');
     setCopiedLink(false);
     try {
       const session = await api.createPhotoSession(repairId, target);
-      const url = new URL(session.mobileOrigin || window.location.origin);
-      url.searchParams.set('photoToken', session.token);
-      const fullUrl = url.toString();
+      const { fullUrl, remoteMode: resolvedMode, remoteNotice: resolvedNotice } =
+        resolveQrSessionLink(session, 'photoToken');
       const qrDataUrl = await QRCode.toDataURL(fullUrl, {
         width: 240,
         margin: 2,
@@ -84,6 +88,8 @@ export function QrPhotoCaptureModal({
       setSessionToken(session.token);
       setExpiresAt(session.expiresAt);
       setPhotoUrl(fullUrl);
+      setRemoteMode(resolvedMode);
+      setRemoteNotice(resolvedNotice);
       setQrImageUrl(qrDataUrl);
       setMaxPhotos(session.maxPhotos || 20);
       setRemainingMs(Math.max(0, session.expiresAt - Date.now()));
@@ -104,6 +110,8 @@ export function QrPhotoCaptureModal({
       setSessionToken(null);
       setExpiresAt(null);
       setPhotoUrl('');
+      setRemoteMode(null);
+      setRemoteNotice('');
       setQrImageUrl('');
       setQrError('');
       setCopiedLink(false);
@@ -216,6 +224,7 @@ export function QrPhotoCaptureModal({
       aria-labelledby="photo-qr-modal-title"
       data-testid="photo-qr-modal"
       data-photo-url={photoUrl}
+      data-remote-mode={remoteMode ?? ''}
       className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -269,9 +278,11 @@ export function QrPhotoCaptureModal({
               Questa scheda ha già raggiunto il limite massimo di {maxPhotos} foto allegate. Elimina una foto dalla galleria per aggiungerne di nuove.
             </div>
           ) : loadingQr || (!qrImageUrl && !qrError) ? (
-            <div className="mx-auto my-4 flex h-[204px] w-[204px] flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+            <div className="mx-auto my-4 flex h-[204px] w-[204px] flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3">
               <Loader2 className="h-7 w-7 animate-spin text-[var(--app-accent)]" aria-hidden="true" />
-              <span className="text-xs font-medium text-slate-500">Generazione QR Code...</span>
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                Attivazione link remoto e QR Code...
+              </span>
             </div>
           ) : qrError ? (
             <div
@@ -292,6 +303,12 @@ export function QrPhotoCaptureModal({
                   className="block h-[196px] w-[196px] sm:h-[204px] sm:w-[204px]"
                 />
               </div>
+
+              <QrRemoteStatusBadge
+                remoteMode={remoteMode}
+                remoteNotice={remoteNotice}
+                testId="photo-remote-status"
+              />
 
               <div className="mt-2 flex flex-wrap items-center justify-center gap-3 text-xs">
                 {newlyReceivedPhotos.length > 0 ? (

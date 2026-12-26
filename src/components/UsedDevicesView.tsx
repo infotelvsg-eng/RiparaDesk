@@ -70,7 +70,9 @@ import type {
 } from '../../shared/types';
 import { api } from '../utils/api';
 import { copyTextToClipboard } from '../utils/clipboard';
+import { resolveQrSessionLink, type QrRemoteMode } from '../utils/qrSessionUrl';
 import { EuroPriceInput } from './EuroPriceInput';
+import { QrRemoteStatusBadge } from './QrRemoteStatusBadge';
 import { usePresetSuggestionPrompt } from './PresetSuggestionPromptProvider';
 import {
   PrintUsedPurchaseOverlay,
@@ -385,6 +387,8 @@ export function UsedDevicesView({
   const [qrSessionToken, setQrSessionToken] = useState<string | null>(null);
   const [qrExpiresAt, setQrExpiresAt] = useState<number | null>(null);
   const [qrSignUrl, setQrSignUrl] = useState('');
+  const [qrRemoteMode, setQrRemoteMode] = useState<QrRemoteMode | null>(null);
+  const [qrRemoteNotice, setQrRemoteNotice] = useState('');
   const [qrImageUrl, setQrImageUrl] = useState('');
   const [qrRemainingMs, setQrRemainingMs] = useState<number>(0);
   const [copiedQrLink, setCopiedQrLink] = useState(false);
@@ -399,6 +403,8 @@ export function UsedDevicesView({
   const [docQrToken, setDocQrToken] = useState<string | null>(null);
   const [docQrExpiresAt, setDocQrExpiresAt] = useState<number | null>(null);
   const [docQrUrl, setDocQrUrl] = useState('');
+  const [docQrRemoteMode, setDocQrRemoteMode] = useState<QrRemoteMode | null>(null);
+  const [docQrRemoteNotice, setDocQrRemoteNotice] = useState('');
   const [docQrImageUrl, setDocQrImageUrl] = useState('');
   const [docQrRemainingMs, setDocQrRemainingMs] = useState<number>(0);
   const [copiedDocQrLink, setCopiedDocQrLink] = useState(false);
@@ -583,6 +589,7 @@ export function UsedDevicesView({
 
     setLoadingQr(true);
     setQrError('');
+    setQrRemoteNotice('');
     setQrOpen(true);
     setCopiedQrLink(false);
     setShowManualQrLink(false);
@@ -594,9 +601,8 @@ export function UsedDevicesView({
         sellerName: sellerName || undefined,
         deviceLabel: deviceLabel || undefined,
       });
-      const url = new URL(session.mobileOrigin || window.location.origin);
-      url.searchParams.set('signToken', session.token);
-      const fullUrl = url.toString();
+      const { fullUrl, remoteMode: resolvedMode, remoteNotice: resolvedNotice } =
+        resolveQrSessionLink(session, 'signToken');
       const qrDataUrl = await QRCode.toDataURL(fullUrl, {
         width: 240,
         margin: 2,
@@ -609,6 +615,8 @@ export function UsedDevicesView({
       setQrSessionToken(session.token);
       setQrExpiresAt(session.expiresAt);
       setQrSignUrl(fullUrl);
+      setQrRemoteMode(resolvedMode);
+      setQrRemoteNotice(resolvedNotice);
       setQrImageUrl(qrDataUrl);
       setQrRemainingMs(Math.max(0, session.expiresAt - Date.now()));
     } catch (err) {
@@ -639,6 +647,7 @@ export function UsedDevicesView({
     setDocUploadError('');
     setLoadingDocQr(true);
     setDocQrError('');
+    setDocQrRemoteNotice('');
     setDocQrOpen(true);
     setCopiedDocQrLink(false);
     setShowManualDocQrLink(false);
@@ -653,9 +662,8 @@ export function UsedDevicesView({
         deviceLabel: deviceLabel || undefined,
         existingCount: form.documentAttachments.length,
       });
-      const url = new URL(session.mobileOrigin || window.location.origin);
-      url.searchParams.set('photoToken', session.token);
-      const fullUrl = url.toString();
+      const { fullUrl, remoteMode: resolvedMode, remoteNotice: resolvedNotice } =
+        resolveQrSessionLink(session, 'photoToken');
       const qrDataUrl = await QRCode.toDataURL(fullUrl, {
         width: 240,
         margin: 2,
@@ -668,6 +676,8 @@ export function UsedDevicesView({
       setDocQrToken(session.token);
       setDocQrExpiresAt(session.expiresAt);
       setDocQrUrl(fullUrl);
+      setDocQrRemoteMode(resolvedMode);
+      setDocQrRemoteNotice(resolvedNotice);
       setDocQrImageUrl(qrDataUrl);
       setDocQrRemainingMs(Math.max(0, session.expiresAt - Date.now()));
     } catch (err) {
@@ -2096,6 +2106,7 @@ export function UsedDevicesView({
                 <div
                   data-testid="used-purchase-doc-qr-panel"
                   data-photo-url={docQrUrl}
+                  data-remote-mode={docQrRemoteMode ?? ''}
                   className="flex flex-col items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/40 px-5 py-4 text-center"
                 >
                   <div className="mb-2 inline-flex items-center gap-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
@@ -2106,10 +2117,10 @@ export function UsedDevicesView({
                   </div>
 
                   {loadingDocQr || (!docQrImageUrl && !docQrError) ? (
-                    <div className="my-3 flex h-[196px] w-[196px] flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+                    <div className="my-3 flex h-[196px] w-[196px] flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3">
                       <Loader2 className="h-7 w-7 animate-spin text-blue-600" />
-                      <span className="text-xs font-medium text-slate-500">
-                        Generazione QR Code...
+                      <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                        Attivazione link remoto e QR Code...
                       </span>
                     </div>
                   ) : docQrError ? (
@@ -2131,6 +2142,11 @@ export function UsedDevicesView({
                           className="block h-[196px] w-[196px]"
                         />
                       </div>
+                      <QrRemoteStatusBadge
+                        remoteMode={docQrRemoteMode}
+                        remoteNotice={docQrRemoteNotice}
+                        testId="used-purchase-doc-remote-status"
+                      />
                       <div className="mt-1 flex flex-wrap items-center justify-center gap-3 text-xs text-slate-600 dark:text-slate-300">
                         <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-400">
                           <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
@@ -2320,6 +2336,7 @@ export function UsedDevicesView({
                 <div
                   data-testid="used-purchase-qr-panel"
                   data-sign-url={qrSignUrl}
+                  data-remote-mode={qrRemoteMode ?? ''}
                   className="flex flex-col items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/40 px-5 py-4 text-center"
                 >
                   <div className="mb-2 inline-flex items-center gap-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
@@ -2328,10 +2345,10 @@ export function UsedDevicesView({
                   </div>
 
                   {loadingQr || (!qrImageUrl && !qrError) ? (
-                    <div className="my-3 flex h-[196px] w-[196px] flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+                    <div className="my-3 flex h-[196px] w-[196px] flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3">
                       <Loader2 className="h-7 w-7 animate-spin text-blue-600" />
-                      <span className="text-xs font-medium text-slate-500">
-                        Generazione QR Code...
+                      <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                        Attivazione link remoto e QR Code...
                       </span>
                     </div>
                   ) : qrError ? (
@@ -2353,6 +2370,11 @@ export function UsedDevicesView({
                           className="block h-[196px] w-[196px]"
                         />
                       </div>
+                      <QrRemoteStatusBadge
+                        remoteMode={qrRemoteMode}
+                        remoteNotice={qrRemoteNotice}
+                        testId="used-purchase-sign-remote-status"
+                      />
                       <div className="mt-1 flex flex-wrap items-center justify-center gap-3 text-xs text-slate-600 dark:text-slate-300">
                         <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-400">
                           <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />

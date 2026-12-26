@@ -3,6 +3,7 @@ import http from 'node:http';
 import test from 'node:test';
 import {
   buildPatternSessionUrls,
+  buildRemoteQrSessionUrls,
   createRemoteCustomerGatewayServer,
   isAllowedRemoteCustomerRequest,
   isPrivateOrLocalHostname,
@@ -12,6 +13,7 @@ import {
 } from './remoteTunnel';
 
 const VALID_TOKEN = 'AbCdEfGhIjKlMnOpQrStUvWxYz012345';
+const VALID_MEDIA_FILE = '0123456789abcdef0123456789abcdef.jpg';
 
 test('isPrivateOrLocalHostname classifies local/LAN hosts vs public domains', () => {
   assert.equal(isPrivateOrLocalHostname('localhost'), true);
@@ -43,10 +45,15 @@ test('normalizePublicBaseUrl accepts only http/https origins and strips paths', 
   assert.equal(normalizePublicBaseUrl(null), null);
 });
 
-test('isAllowedRemoteCustomerRequest allows strictly unlock-pattern customer traffic', () => {
-  // Allowed in prod
+test('isAllowedRemoteCustomerRequest allows strictly tokenized QR flows and blocks internal routes', () => {
+  // Allowed landing pages in prod
   assert.equal(isAllowedRemoteCustomerRequest('GET', `/?patternToken=${VALID_TOKEN}`, true), true);
   assert.equal(isAllowedRemoteCustomerRequest('HEAD', `/?patternToken=${VALID_TOKEN}`, true), true);
+  assert.equal(isAllowedRemoteCustomerRequest('GET', `/?photoToken=${VALID_TOKEN}`, true), true);
+  assert.equal(isAllowedRemoteCustomerRequest('GET', `/?signToken=${VALID_TOKEN}`, true), true);
+  assert.equal(isAllowedRemoteCustomerRequest('GET', `/?proofToken=${VALID_TOKEN}`, true), true);
+
+  // Allowed public QR API routes
   assert.equal(
     isAllowedRemoteCustomerRequest('GET', `/api/public/pattern-session/${VALID_TOKEN}`, true),
     true
@@ -55,20 +62,56 @@ test('isAllowedRemoteCustomerRequest allows strictly unlock-pattern customer tra
     isAllowedRemoteCustomerRequest('POST', `/api/public/pattern-session/${VALID_TOKEN}`, true),
     true
   );
+  assert.equal(
+    isAllowedRemoteCustomerRequest('GET', `/api/public/photo-session/${VALID_TOKEN}`, true),
+    true
+  );
+  assert.equal(
+    isAllowedRemoteCustomerRequest('POST', `/api/public/photo-session/${VALID_TOKEN}`, true),
+    true
+  );
+  assert.equal(
+    isAllowedRemoteCustomerRequest('GET', `/api/public/signature-session/${VALID_TOKEN}`, true),
+    true
+  );
+  assert.equal(
+    isAllowedRemoteCustomerRequest('POST', `/api/public/signature-session/${VALID_TOKEN}`, true),
+    true
+  );
+  assert.equal(
+    isAllowedRemoteCustomerRequest('GET', `/api/public/aesthetic-proof/${VALID_TOKEN}`, true),
+    true
+  );
+  assert.equal(
+    isAllowedRemoteCustomerRequest('POST', `/api/public/aesthetic-proof/${VALID_TOKEN}`, true),
+    false
+  );
+
+  // Capability media (128-bit hex filename only) & static assets
+  assert.equal(
+    isAllowedRemoteCustomerRequest('GET', `/api/media/${VALID_MEDIA_FILE}`, true),
+    true
+  );
+  assert.equal(isAllowedRemoteCustomerRequest('GET', '/api/media/not-a-hash.jpg', true), false);
+  assert.equal(isAllowedRemoteCustomerRequest('POST', `/api/media/${VALID_MEDIA_FILE}`, true), false);
   assert.equal(isAllowedRemoteCustomerRequest('GET', '/assets/index-abc123.js', true), true);
   assert.equal(isAllowedRemoteCustomerRequest('GET', '/favicon.svg', true), true);
 
   // Blocked in prod & dev
   assert.equal(isAllowedRemoteCustomerRequest('GET', '/', true), false);
   assert.equal(isAllowedRemoteCustomerRequest('GET', '/?patternToken=tooShort', true), false);
+  assert.equal(isAllowedRemoteCustomerRequest('GET', '/?photoToken=short', true), false);
+  assert.equal(isAllowedRemoteCustomerRequest('GET', '/?signToken=short', true), false);
+  assert.equal(isAllowedRemoteCustomerRequest('GET', `/?printToken=${VALID_TOKEN}`, true), false);
+  assert.equal(
+    isAllowedRemoteCustomerRequest('GET', `/api/public/print-session/${VALID_TOKEN}`, true),
+    false
+  );
   assert.equal(isAllowedRemoteCustomerRequest('GET', '/api/bootstrap', true), false);
   assert.equal(isAllowedRemoteCustomerRequest('POST', '/api/auth/login', true), false);
   assert.equal(isAllowedRemoteCustomerRequest('GET', '/api/repairs', true), false);
   assert.equal(isAllowedRemoteCustomerRequest('GET', '/api/customers', true), false);
-  assert.equal(
-    isAllowedRemoteCustomerRequest('GET', `/api/public/signature-session/${VALID_TOKEN}`, true),
-    false
-  );
+  assert.equal(isAllowedRemoteCustomerRequest('GET', '/api/licenses/status', true), false);
   assert.equal(isAllowedRemoteCustomerRequest('GET', '/ws', true), false);
   assert.equal(
     isAllowedRemoteCustomerRequest('DELETE', `/api/public/pattern-session/${VALID_TOKEN}`, true),
@@ -86,7 +129,7 @@ test('isAllowedRemoteCustomerRequest allows strictly unlock-pattern customer tra
   assert.equal(isAllowedRemoteCustomerRequest('GET', '/server/remoteTunnel.ts', false), false);
 });
 
-test('buildPatternSessionUrls resolves tunnel, public origin, and LAN fallback modes', () => {
+test('buildPatternSessionUrls & buildRemoteQrSessionUrls resolve tunnel, public origin, and LAN fallback modes', () => {
   const withTunnel = buildPatternSessionUrls({
     token: VALID_TOKEN,
     requestOrigin: 'http://192.168.1.10:3000',
@@ -102,7 +145,23 @@ test('buildPatternSessionUrls resolves tunnel, public origin, and LAN fallback m
   assert.equal(withTunnel.lanUrl, `http://192.168.1.10:3000/?patternToken=${VALID_TOKEN}`);
   assert.equal(withTunnel.primaryUrl, withTunnel.remoteUrl);
 
-  const withExplicitPublic = buildPatternSessionUrls({
+  const photoWithTunnel = buildRemoteQrSessionUrls({
+    tokenParam: 'photoToken',
+    token: VALID_TOKEN,
+    requestOrigin: 'http://127.0.0.1:3000',
+    lanIp: '192.168.1.10',
+    port: 3000,
+    tunnelBaseUrl: 'https://test-shop.trycloudflare.com',
+  });
+  assert.equal(photoWithTunnel.remoteMode, 'tunnel');
+  assert.equal(
+    photoWithTunnel.remoteUrl,
+    `https://test-shop.trycloudflare.com/?photoToken=${VALID_TOKEN}`
+  );
+  assert.equal(photoWithTunnel.lanUrl, `http://192.168.1.10:3000/?photoToken=${VALID_TOKEN}`);
+
+  const withExplicitPublic = buildRemoteQrSessionUrls({
+    tokenParam: 'signToken',
     token: VALID_TOKEN,
     requestOrigin: 'http://localhost:3000',
     lanIp: '192.168.1.10',
@@ -113,10 +172,11 @@ test('buildPatternSessionUrls resolves tunnel, public origin, and LAN fallback m
   assert.equal(withExplicitPublic.remoteMode, 'public_origin');
   assert.equal(
     withExplicitPublic.remoteUrl,
-    `https://ripara.mionegozio.it/?patternToken=${VALID_TOKEN}`
+    `https://ripara.mionegozio.it/?signToken=${VALID_TOKEN}`
   );
 
-  const withPublicHttpsOrigin = buildPatternSessionUrls({
+  const withPublicHttpsOrigin = buildRemoteQrSessionUrls({
+    tokenParam: 'proofToken',
     token: VALID_TOKEN,
     requestOrigin: 'https://gestionale.mionegozio.it',
     port: 3000,
@@ -124,7 +184,7 @@ test('buildPatternSessionUrls resolves tunnel, public origin, and LAN fallback m
   assert.equal(withPublicHttpsOrigin.remoteMode, 'public_origin');
   assert.equal(
     withPublicHttpsOrigin.remoteUrl,
-    `https://gestionale.mionegozio.it/?patternToken=${VALID_TOKEN}`
+    `https://gestionale.mionegozio.it/?proofToken=${VALID_TOKEN}`
   );
 
   const lanFallback = buildPatternSessionUrls({
@@ -141,7 +201,7 @@ test('buildPatternSessionUrls resolves tunnel, public origin, and LAN fallback m
   assert.equal(lanFallback.remoteError, 'Offline');
 });
 
-test('createRemoteCustomerGatewayServer isolates internal shop routes and proxies allowed pattern requests', async () => {
+test('createRemoteCustomerGatewayServer isolates internal routes and enforces per-route body caps', async () => {
   const upstreamHits: Array<{
     method: string;
     url: string;
@@ -195,6 +255,9 @@ test('createRemoteCustomerGatewayServer isolates internal shop routes and proxie
     const bootstrapRes = await fetch(`${baseUrl}/api/bootstrap`);
     assert.equal(bootstrapRes.status, 403);
 
+    const printRes = await fetch(`${baseUrl}/api/public/print-session/${VALID_TOKEN}`);
+    assert.equal(printRes.status, 403);
+
     const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -215,6 +278,7 @@ test('createRemoteCustomerGatewayServer isolates internal shop routes and proxie
       body: JSON.stringify({ pattern: [0, 1, 2, 5] }),
     });
     assert.equal(submitRes.status, 200);
+    assert.equal(submitRes.headers.get('cache-control'), 'no-store');
     assert.equal(upstreamHits.length, 1);
     assert.equal(upstreamHits[0].host, `127.0.0.1:${upstreamAddr.port}`);
     assert.equal(upstreamHits[0].auth, undefined);
@@ -223,14 +287,34 @@ test('createRemoteCustomerGatewayServer isolates internal shop routes and proxie
     assert.equal(upstreamHits[0].remoteIp, '203.0.113.42');
     assert.deepEqual(JSON.parse(upstreamHits[0].body), { pattern: [0, 1, 2, 5] });
 
-    // 3. Oversized payload rejected with 413
-    const hugeRes = await fetch(`${baseUrl}/api/public/pattern-session/${VALID_TOKEN}`, {
+    // 3. Oversized pattern payload (> 16 KB) rejected with 413
+    const hugePatternRes = await fetch(`${baseUrl}/api/public/pattern-session/${VALID_TOKEN}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ junk: 'x'.repeat(20_000) }),
     });
-    assert.equal(hugeRes.status, 413);
+    assert.equal(hugePatternRes.status, 413);
     assert.equal(upstreamHits.length, 1);
+
+    // 4. Photo & signature uploads allow payloads larger than 16 KB
+    const photoPayload = JSON.stringify({ photos: [{ name: 'test.jpg', dataUrl: 'x'.repeat(40_000) }] });
+    const photoRes = await fetch(`${baseUrl}/api/public/photo-session/${VALID_TOKEN}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: photoPayload,
+    });
+    assert.equal(photoRes.status, 200);
+    assert.equal(photoRes.headers.get('cache-control'), 'no-store');
+    assert.equal(upstreamHits.length, 2);
+
+    const sigPayload = JSON.stringify({ signatureDataUrl: 'data:image/png;base64,' + 'A'.repeat(30_000) });
+    const sigRes = await fetch(`${baseUrl}/api/public/signature-session/${VALID_TOKEN}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: sigPayload,
+    });
+    assert.equal(sigRes.status, 200);
+    assert.equal(upstreamHits.length, 3);
   } finally {
     await new Promise<void>((resolve) => gateway.close(() => resolve()));
     await new Promise<void>((resolve) => upstream.close(() => resolve()));

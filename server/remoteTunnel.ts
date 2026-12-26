@@ -6,13 +6,26 @@ import path from 'node:path';
 import { bin as cloudflaredBin, install as installCloudflared } from 'cloudflared';
 
 export const PATTERN_TOKEN_REGEX = /^[A-Za-z0-9_-]{16,128}$/;
+export const PUBLIC_QR_TOKEN_REGEX = PATTERN_TOKEN_REGEX;
 export const REMOTE_GATEWAY_SECRET_HEADER = 'x-riparadesk-remote-gateway';
 export const REMOTE_CLIENT_IP_HEADER = 'x-riparadesk-remote-ip';
 
 const TRYCLOUDFLARE_URL_REGEX = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i;
 const MAX_PUBLIC_PATTERN_BODY_BYTES = 16 * 1024; // 16 KB (unlock pattern is at most 9 digits)
+const MAX_PUBLIC_SIGNATURE_BODY_BYTES = 2 * 1024 * 1024; // 2 MB (PNG signature canvas)
+const MAX_PUBLIC_PHOTO_BODY_BYTES = 20 * 1024 * 1024; // 20 MB (smartphone photos / PDF document)
 const PROXY_TIMEOUT_MS = 15_000;
+const PHOTO_UPLOAD_PROXY_TIMEOUT_MS = 45_000;
 const TUNNEL_STARTUP_TIMEOUT_MS = 18_000;
+
+const PUBLIC_LANDING_TOKEN_PARAMS = ['patternToken', 'photoToken', 'signToken', 'proofToken'] as const;
+export type RemoteQrTokenParam = (typeof PUBLIC_LANDING_TOKEN_PARAMS)[number];
+
+const PUBLIC_PATTERN_API_REGEX = /^\/api\/public\/pattern-session\/([A-Za-z0-9_-]{16,128})$/;
+const PUBLIC_PHOTO_API_REGEX = /^\/api\/public\/photo-session\/([A-Za-z0-9_-]{16,128})$/;
+const PUBLIC_SIGNATURE_API_REGEX = /^\/api\/public\/signature-session\/([A-Za-z0-9_-]{16,128})$/;
+const PUBLIC_PROOF_API_REGEX = /^\/api\/public\/aesthetic-proof\/([A-Za-z0-9_-]{16,128})$/;
+const SAFE_REMOTE_MEDIA_PATH_REGEX = /^\/api\/media\/[a-f0-9]{32}\.(?:png|jpg|jpeg|webp|gif|pdf)$/;
 
 export type PatternRemoteMode = 'tunnel' | 'public_origin' | 'lan_only';
 
@@ -130,7 +143,7 @@ export function isPrivateOrLocalHostname(rawHostname: string): boolean {
 /**
  * Strict allowlist for requests arriving through the public remote customer tunnel.
  * Blocks ALL shop management pages, auth endpoints, bootstrap, repairs, customers,
- * WebSockets, and non-pattern public endpoints.
+ * licenses, print sessions, WebSockets, and non-tokenized requests.
  */
 export function isAllowedRemoteCustomerRequest(
   rawMethod: string,
@@ -164,19 +177,40 @@ export function isAllowedRemoteCustomerRequest(
     return false;
   }
 
-  // 1. Customer unlock pattern landing page (strictly requires valid patternToken query param)
+  // 1. Tokenized mobile QR landing pages (strictly requires one valid 16..128 char token)
   if ((pathname === '/' || pathname === '/index.html') && (method === 'GET' || method === 'HEAD')) {
-    const token = parsed.searchParams.get('patternToken') ?? '';
-    return PATTERN_TOKEN_REGEX.test(token);
+    let validTokenCount = 0;
+    for (const paramName of PUBLIC_LANDING_TOKEN_PARAMS) {
+      const value = parsed.searchParams.get(paramName);
+      if (value !== null) {
+        if (!PUBLIC_QR_TOKEN_REGEX.test(value)) {
+          return false;
+        }
+        validTokenCount += 1;
+      }
+    }
+    return validTokenCount === 1;
   }
 
-  // 2. Public unlock pattern API endpoints (GET info, POST pattern submission)
-  const apiMatch = /^\/api\/public\/pattern-session\/([A-Za-z0-9_-]{16,128})$/.exec(pathname);
-  if (apiMatch) {
+  // 2. Public QR session API endpoints
+  if (
+    PUBLIC_PATTERN_API_REGEX.test(pathname) ||
+    PUBLIC_PHOTO_API_REGEX.test(pathname) ||
+    PUBLIC_SIGNATURE_API_REGEX.test(pathname)
+  ) {
     return method === 'GET' || method === 'POST';
   }
 
-  // 3. Static frontend assets required to render MobileUnlockPatternPage (GET/HEAD only)
+  if (PUBLIC_PROOF_API_REGEX.test(pathname)) {
+    return method === 'GET' || method === 'HEAD';
+  }
+
+  // 3. Capability-addressed externalized media (128-bit HMAC filename) for proof photos & upload previews
+  if ((method === 'GET' || method === 'HEAD') && SAFE_REMOTE_MEDIA_PATH_REGEX.test(pathname)) {
+    return true;
+  }
+
+  // 4. Static frontend assets required to render mobile QR pages (GET/HEAD only)
   if (method === 'GET' || method === 'HEAD') {
     if (
       pathname.startsWith('/assets/') ||
@@ -211,10 +245,30 @@ export function isAllowedRemoteCustomerRequest(
   return false;
 }
 
+function getRemoteGatewayMaxBodyBytes(rawUrl: string): number {
+  const pathname = (rawUrl.split('?')[0] ?? '').trim();
+  if (PUBLIC_PHOTO_API_REGEX.test(pathname)) {
+    return MAX_PUBLIC_PHOTO_BODY_BYTES;
+  }
+  if (PUBLIC_SIGNATURE_API_REGEX.test(pathname)) {
+    return MAX_PUBLIC_SIGNATURE_BODY_BYTES;
+  }
+  return MAX_PUBLIC_PATTERN_BODY_BYTES;
+}
+
+function getRemoteGatewayTimeoutMs(method: string, rawUrl: string): number {
+  const pathname = (rawUrl.split('?')[0] ?? '').trim();
+  if (method === 'POST' && PUBLIC_PHOTO_API_REGEX.test(pathname)) {
+    return PHOTO_UPLOAD_PROXY_TIMEOUT_MS;
+  }
+  return PROXY_TIMEOUT_MS;
+}
+
 /**
- * Builds the final remote and LAN URLs returned to the shop operator modal.
+ * Builds the final remote and LAN URLs returned to any QR code modal in the app.
  */
-export function buildPatternSessionUrls(params: {
+export function buildRemoteQrSessionUrls(params: {
+  tokenParam: RemoteQrTokenParam;
   token: string;
   requestOrigin: string;
   lanIp?: string;
@@ -223,9 +277,17 @@ export function buildPatternSessionUrls(params: {
   tunnelBaseUrl?: string | null;
   remoteError?: string;
 }): PatternSessionUrlResolution {
-  const { token, requestOrigin, lanIp, port, configuredPublicOrigin, tunnelBaseUrl, remoteError } =
-    params;
-  const query = `?patternToken=${encodeURIComponent(token)}`;
+  const {
+    tokenParam,
+    token,
+    requestOrigin,
+    lanIp,
+    port,
+    configuredPublicOrigin,
+    tunnelBaseUrl,
+    remoteError,
+  } = params;
+  const query = `?${tokenParam}=${encodeURIComponent(token)}`;
 
   const normalizedRequestOrigin = normalizePublicBaseUrl(requestOrigin);
   const lanOrigin = lanIp
@@ -283,6 +345,24 @@ export function buildPatternSessionUrls(params: {
   };
 }
 
+/**
+ * Backwards-compatible wrapper for unlock-pattern session URL resolution.
+ */
+export function buildPatternSessionUrls(params: {
+  token: string;
+  requestOrigin: string;
+  lanIp?: string;
+  port: number;
+  configuredPublicOrigin?: string | null;
+  tunnelBaseUrl?: string | null;
+  remoteError?: string;
+}): PatternSessionUrlResolution {
+  return buildRemoteQrSessionUrls({
+    ...params,
+    tokenParam: 'patternToken',
+  });
+}
+
 function extractClientIpFromTunnelHeaders(headers: http.IncomingHttpHeaders): string {
   const cfIp = headers['cf-connecting-ip'];
   if (typeof cfIp === 'string' && cfIp.trim()) {
@@ -317,13 +397,13 @@ function writeForbiddenGatewayResponse(req: http.IncomingMessage, res: http.Serv
     'Cache-Control': 'no-store',
   });
   res.end(
-    '<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Accesso riservato</title></head><body style="font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;"><div style="max-width:420px;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;text-align:center;box-shadow:0 4px 20px rgba(15,23,42,.06);"><h1 style="margin:0 0 8px;font-size:18px;">Link non valido</h1><p style="margin:0;font-size:14px;color:#475569;line-height:1.5;">Questo indirizzo consente esclusivamente l&#39;invio del segno di sblocco tramite il link personale ricevuto dal laboratorio.</p></div></body></html>'
+    '<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Accesso riservato</title></head><body style="font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;"><div style="max-width:420px;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;text-align:center;box-shadow:0 4px 20px rgba(15,23,42,.06);"><h1 style="margin:0 0 8px;font-size:18px;">Link non valido</h1><p style="margin:0;font-size:14px;color:#475569;line-height:1.5;">Questo indirizzo consente esclusivamente l&#39;accesso tramite un link QR valido generato dal laboratorio.</p></div></body></html>'
   );
 }
 
 /**
  * Creates the loopback-only HTTP gateway that enforces `isAllowedRemoteCustomerRequest`
- * and forwards only approved customer unlock-pattern traffic to `127.0.0.1:<localPort>`.
+ * and forwards only approved tokenized mobile QR traffic to `127.0.0.1:<localPort>`.
  */
 export function createRemoteCustomerGatewayServer(options: {
   localPort: number;
@@ -341,11 +421,12 @@ export function createRemoteCustomerGatewayServer(options: {
       return;
     }
 
-    // Enforce strict body cap for POST pattern submission
+    // Enforce route-specific body size cap for POST submissions
+    const maxBodyBytes = getRemoteGatewayMaxBodyBytes(rawUrl);
     const contentLengthHeader = req.headers['content-length'];
     if (contentLengthHeader) {
       const declaredSize = Number(contentLengthHeader);
-      if (Number.isFinite(declaredSize) && declaredSize > MAX_PUBLIC_PATTERN_BODY_BYTES) {
+      if (Number.isFinite(declaredSize) && declaredSize > maxBodyBytes) {
         res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: 'Richiesta troppo grande.' }));
         return;
@@ -383,12 +464,12 @@ export function createRemoteCustomerGatewayServer(options: {
         path: rawUrl,
         method,
         headers: forwardHeaders,
-        timeout: PROXY_TIMEOUT_MS,
+        timeout: getRemoteGatewayTimeoutMs(method, rawUrl),
       },
       (proxyRes) => {
         const responseHeaders: http.OutgoingHttpHeaders = { ...proxyRes.headers };
-        // Ensure customer pages are not cached across sessions
-        if (rawUrl.startsWith('/api/public/pattern-session/')) {
+        // Ensure public tokenized session payloads are never cached across sessions
+        if (rawUrl.startsWith('/api/public/')) {
           responseHeaders['cache-control'] = 'no-store';
         }
         res.writeHead(proxyRes.statusCode ?? 502, responseHeaders);
@@ -414,7 +495,7 @@ export function createRemoteCustomerGatewayServer(options: {
       let aborted = false;
       req.on('data', (chunk: Buffer) => {
         receivedBytes += chunk.length;
-        if (receivedBytes > MAX_PUBLIC_PATTERN_BODY_BYTES) {
+        if (receivedBytes > maxBodyBytes) {
           aborted = true;
           proxyReq.destroy();
           if (!res.headersSent) {

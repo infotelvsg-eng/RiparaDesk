@@ -32322,39 +32322,6 @@ function extractLanIpv4Addresses(interfaces) {
   }
   return Array.from(priorityByIp.entries()).sort((a, b) => a[1] !== b[1] ? a[1] - b[1] : a[0].localeCompare(b[0])).map(([ip]) => ip);
 }
-function isLoopbackHostname(rawHostname) {
-  const host = rawHostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
-  return !host || host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "0.0.0.0" || host.startsWith("127.") || host.endsWith(".localhost");
-}
-function resolveSmartphoneBaseOrigin(params) {
-  const { requestOrigin, publicAppUrl, lanIps, port } = params;
-  if (typeof publicAppUrl === "string" && publicAppUrl.trim()) {
-    try {
-      const parsed = new URL(publicAppUrl.trim());
-      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-        return parsed.origin;
-      }
-    } catch {
-    }
-  }
-  let parsedReqOrigin = null;
-  if (typeof requestOrigin === "string" && requestOrigin.trim()) {
-    try {
-      const parsed = new URL(requestOrigin.trim());
-      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-        parsedReqOrigin = parsed;
-      }
-    } catch {
-    }
-  }
-  if (parsedReqOrigin && !isLoopbackHostname(parsedReqOrigin.hostname)) {
-    return parsedReqOrigin.origin;
-  }
-  if (lanIps.length > 0) {
-    return `http://${lanIps[0]}:${port}`;
-  }
-  return parsedReqOrigin?.origin || `http://localhost:${port}`;
-}
 function formatLanStartupBanner(port, lanIps, isProd) {
   const modeLabel = isProd ? "Produzione (LAN)" : "Sviluppo";
   const lines = [
@@ -32635,12 +32602,22 @@ import fs3 from "node:fs";
 import http from "node:http";
 import path3 from "node:path";
 var PATTERN_TOKEN_REGEX = /^[A-Za-z0-9_-]{16,128}$/;
+var PUBLIC_QR_TOKEN_REGEX = PATTERN_TOKEN_REGEX;
 var REMOTE_GATEWAY_SECRET_HEADER = "x-riparadesk-remote-gateway";
 var REMOTE_CLIENT_IP_HEADER = "x-riparadesk-remote-ip";
 var TRYCLOUDFLARE_URL_REGEX = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i;
 var MAX_PUBLIC_PATTERN_BODY_BYTES = 16 * 1024;
+var MAX_PUBLIC_SIGNATURE_BODY_BYTES = 2 * 1024 * 1024;
+var MAX_PUBLIC_PHOTO_BODY_BYTES = 20 * 1024 * 1024;
 var PROXY_TIMEOUT_MS = 15e3;
+var PHOTO_UPLOAD_PROXY_TIMEOUT_MS = 45e3;
 var TUNNEL_STARTUP_TIMEOUT_MS = 18e3;
+var PUBLIC_LANDING_TOKEN_PARAMS = ["patternToken", "photoToken", "signToken", "proofToken"];
+var PUBLIC_PATTERN_API_REGEX = /^\/api\/public\/pattern-session\/([A-Za-z0-9_-]{16,128})$/;
+var PUBLIC_PHOTO_API_REGEX = /^\/api\/public\/photo-session\/([A-Za-z0-9_-]{16,128})$/;
+var PUBLIC_SIGNATURE_API_REGEX = /^\/api\/public\/signature-session\/([A-Za-z0-9_-]{16,128})$/;
+var PUBLIC_PROOF_API_REGEX = /^\/api\/public\/aesthetic-proof\/([A-Za-z0-9_-]{16,128})$/;
+var SAFE_REMOTE_MEDIA_PATH_REGEX = /^\/api\/media\/[a-f0-9]{32}\.(?:png|jpg|jpeg|webp|gif|pdf)$/;
 function normalizePublicBaseUrl(raw) {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
@@ -32727,12 +32704,26 @@ function isAllowedRemoteCustomerRequest(rawMethod, rawUrl, isProd) {
     return false;
   }
   if ((pathname === "/" || pathname === "/index.html") && (method === "GET" || method === "HEAD")) {
-    const token = parsed.searchParams.get("patternToken") ?? "";
-    return PATTERN_TOKEN_REGEX.test(token);
+    let validTokenCount = 0;
+    for (const paramName of PUBLIC_LANDING_TOKEN_PARAMS) {
+      const value = parsed.searchParams.get(paramName);
+      if (value !== null) {
+        if (!PUBLIC_QR_TOKEN_REGEX.test(value)) {
+          return false;
+        }
+        validTokenCount += 1;
+      }
+    }
+    return validTokenCount === 1;
   }
-  const apiMatch = /^\/api\/public\/pattern-session\/([A-Za-z0-9_-]{16,128})$/.exec(pathname);
-  if (apiMatch) {
+  if (PUBLIC_PATTERN_API_REGEX.test(pathname) || PUBLIC_PHOTO_API_REGEX.test(pathname) || PUBLIC_SIGNATURE_API_REGEX.test(pathname)) {
     return method === "GET" || method === "POST";
+  }
+  if (PUBLIC_PROOF_API_REGEX.test(pathname)) {
+    return method === "GET" || method === "HEAD";
+  }
+  if ((method === "GET" || method === "HEAD") && SAFE_REMOTE_MEDIA_PATH_REGEX.test(pathname)) {
+    return true;
   }
   if (method === "GET" || method === "HEAD") {
     if (pathname.startsWith("/assets/") || pathname.startsWith("/icons/") || pathname === "/manifest.webmanifest" || pathname === "/favicon.ico" || pathname === "/favicon.svg" || pathname === "/favicon.png" || pathname === "/apple-touch-icon.png") {
@@ -32746,9 +32737,35 @@ function isAllowedRemoteCustomerRequest(rawMethod, rawUrl, isProd) {
   }
   return false;
 }
-function buildPatternSessionUrls(params) {
-  const { token, requestOrigin, lanIp, port, configuredPublicOrigin, tunnelBaseUrl, remoteError } = params;
-  const query = `?patternToken=${encodeURIComponent(token)}`;
+function getRemoteGatewayMaxBodyBytes(rawUrl) {
+  const pathname = (rawUrl.split("?")[0] ?? "").trim();
+  if (PUBLIC_PHOTO_API_REGEX.test(pathname)) {
+    return MAX_PUBLIC_PHOTO_BODY_BYTES;
+  }
+  if (PUBLIC_SIGNATURE_API_REGEX.test(pathname)) {
+    return MAX_PUBLIC_SIGNATURE_BODY_BYTES;
+  }
+  return MAX_PUBLIC_PATTERN_BODY_BYTES;
+}
+function getRemoteGatewayTimeoutMs(method, rawUrl) {
+  const pathname = (rawUrl.split("?")[0] ?? "").trim();
+  if (method === "POST" && PUBLIC_PHOTO_API_REGEX.test(pathname)) {
+    return PHOTO_UPLOAD_PROXY_TIMEOUT_MS;
+  }
+  return PROXY_TIMEOUT_MS;
+}
+function buildRemoteQrSessionUrls(params) {
+  const {
+    tokenParam,
+    token,
+    requestOrigin,
+    lanIp,
+    port,
+    configuredPublicOrigin,
+    tunnelBaseUrl,
+    remoteError
+  } = params;
+  const query = `?${tokenParam}=${encodeURIComponent(token)}`;
   const normalizedRequestOrigin = normalizePublicBaseUrl(requestOrigin);
   const lanOrigin = lanIp ? `http://${lanIp}:${port}` : normalizedRequestOrigin || `http://localhost:${port}`;
   const lanUrl = `${lanOrigin}/${query}`;
@@ -32826,7 +32843,7 @@ function writeForbiddenGatewayResponse(req, res) {
     "Cache-Control": "no-store"
   });
   res.end(
-    '<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Accesso riservato</title></head><body style="font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;"><div style="max-width:420px;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;text-align:center;box-shadow:0 4px 20px rgba(15,23,42,.06);"><h1 style="margin:0 0 8px;font-size:18px;">Link non valido</h1><p style="margin:0;font-size:14px;color:#475569;line-height:1.5;">Questo indirizzo consente esclusivamente l&#39;invio del segno di sblocco tramite il link personale ricevuto dal laboratorio.</p></div></body></html>'
+    '<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Accesso riservato</title></head><body style="font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;"><div style="max-width:420px;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;text-align:center;box-shadow:0 4px 20px rgba(15,23,42,.06);"><h1 style="margin:0 0 8px;font-size:18px;">Link non valido</h1><p style="margin:0;font-size:14px;color:#475569;line-height:1.5;">Questo indirizzo consente esclusivamente l&#39;accesso tramite un link QR valido generato dal laboratorio.</p></div></body></html>'
   );
 }
 function createRemoteCustomerGatewayServer(options) {
@@ -32838,10 +32855,11 @@ function createRemoteCustomerGatewayServer(options) {
       writeForbiddenGatewayResponse(req, res);
       return;
     }
+    const maxBodyBytes = getRemoteGatewayMaxBodyBytes(rawUrl);
     const contentLengthHeader = req.headers["content-length"];
     if (contentLengthHeader) {
       const declaredSize = Number(contentLengthHeader);
-      if (Number.isFinite(declaredSize) && declaredSize > MAX_PUBLIC_PATTERN_BODY_BYTES) {
+      if (Number.isFinite(declaredSize) && declaredSize > maxBodyBytes) {
         res.writeHead(413, { "Content-Type": "application/json; charset=utf-8" });
         res.end(JSON.stringify({ error: "Richiesta troppo grande." }));
         return;
@@ -32867,11 +32885,11 @@ function createRemoteCustomerGatewayServer(options) {
         path: rawUrl,
         method,
         headers: forwardHeaders,
-        timeout: PROXY_TIMEOUT_MS
+        timeout: getRemoteGatewayTimeoutMs(method, rawUrl)
       },
       (proxyRes) => {
         const responseHeaders = { ...proxyRes.headers };
-        if (rawUrl.startsWith("/api/public/pattern-session/")) {
+        if (rawUrl.startsWith("/api/public/")) {
           responseHeaders["cache-control"] = "no-store";
         }
         res.writeHead(proxyRes.statusCode ?? 502, responseHeaders);
@@ -32894,7 +32912,7 @@ function createRemoteCustomerGatewayServer(options) {
       let aborted = false;
       req.on("data", (chunk) => {
         receivedBytes += chunk.length;
-        if (receivedBytes > MAX_PUBLIC_PATTERN_BODY_BYTES) {
+        if (receivedBytes > maxBodyBytes) {
           aborted = true;
           proxyReq.destroy();
           if (!res.headersSent) {
@@ -39133,8 +39151,14 @@ async function startServer() {
       }
     }
   };
+  const resolvePublicClientIp = (req) => {
+    const rawRemoteAddr = req.socket.remoteAddress || "";
+    const isLoopbackPeer = rawRemoteAddr === "127.0.0.1" || rawRemoteAddr === "::1" || rawRemoteAddr === "::ffff:127.0.0.1";
+    const trustedRemoteIp = isLoopbackPeer && req.headers[REMOTE_GATEWAY_SECRET_HEADER] === remoteTunnelManager.gatewaySecret && typeof req.headers[REMOTE_CLIENT_IP_HEADER] === "string" && req.headers[REMOTE_CLIENT_IP_HEADER].trim().length > 0 ? req.headers[REMOTE_CLIENT_IP_HEADER].trim() : null;
+    return trustedRemoteIp || req.ip || rawRemoteAddr || "unknown";
+  };
   const checkPublicSignatureRateLimit = (req, res) => {
-    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const ip = resolvePublicClientIp(req);
     const nowMs = Date.now();
     const bucket = publicSigRateMap.get(ip);
     if (!bucket || nowMs > bucket.resetAt) {
@@ -39159,20 +39183,47 @@ async function startServer() {
     if (f && l) return `${f} ${l.charAt(0).toUpperCase()}.`;
     return f || l || "Cliente";
   };
-  const getSmartphoneBaseOrigin = (reqObj) => {
-    const forwardedProto = String(reqObj.headers["x-forwarded-proto"] || "").split(",")[0]?.trim();
+  const resolveRemoteQrSessionUrls = async (reqObj, tokenParam, token) => {
+    const forwardedProto = String(reqObj.headers["x-forwarded-proto"] || "").split(",")[0]?.trim().toLowerCase();
     const proto = forwardedProto === "https" || forwardedProto === "http" ? forwardedProto : reqObj.protocol || "http";
-    const forwardedHost = String(reqObj.headers["x-forwarded-host"] || "").split(",")[0]?.trim();
-    const host = forwardedHost || reqObj.get("host") || `127.0.0.1:${PORT}`;
+    const hostHeader = String(reqObj.headers["x-forwarded-host"] || reqObj.headers.host || "").split(",")[0]?.trim();
+    const requestOrigin = hostHeader ? `${proto}://${hostHeader}` : `http://localhost:${PORT}`;
     const lanIps = extractLanIpv4Addresses(os5.networkInterfaces());
-    return resolveSmartphoneBaseOrigin({
-      requestOrigin: `${proto}://${host}`,
-      publicAppUrl: process.env.PUBLIC_APP_URL,
-      lanIps,
-      port: PORT
+    const configuredPublicOrigin = normalizePublicBaseUrl(process.env.PUBLIC_APP_URL);
+    let requestHostname = "localhost";
+    let requestIsHttps = false;
+    try {
+      const parsedOrigin = new URL(requestOrigin);
+      requestHostname = parsedOrigin.hostname;
+      requestIsHttps = parsedOrigin.protocol === "https:";
+    } catch {
+    }
+    const needsTunnel = !configuredPublicOrigin && (!requestIsHttps || isPrivateOrLocalHostname(requestHostname));
+    const tunnelResult = needsTunnel ? await remoteTunnelManager.ensurePublicUrl() : { url: null, error: void 0 };
+    const urlInfo = buildRemoteQrSessionUrls({
+      tokenParam,
+      token,
+      requestOrigin,
+      lanIp: lanIps[0],
+      port: PORT,
+      configuredPublicOrigin,
+      tunnelBaseUrl: tunnelResult.url,
+      remoteError: tunnelResult.error
     });
+    let mobileOrigin = requestOrigin;
+    try {
+      mobileOrigin = new URL(urlInfo.primaryUrl).origin;
+    } catch {
+    }
+    return {
+      remoteUrl: urlInfo.remoteUrl,
+      lanUrl: urlInfo.lanUrl,
+      remoteMode: urlInfo.remoteMode,
+      ...urlInfo.remoteError ? { remoteError: urlInfo.remoteError } : {},
+      mobileOrigin
+    };
   };
-  app.post("/api/repairs/:id/signature-session", requireAuth, (req, res) => {
+  app.post("/api/repairs/:id/signature-session", requireAuth, async (req, res) => {
     pruneSignatureSessions();
     const repair = db.getData().repairs.find((r) => r.id === req.params.id);
     if (!repair) {
@@ -39195,12 +39246,13 @@ async function startServer() {
       completed: false
     };
     signatureSessions.set(token, record);
+    const qrUrls = await resolveRemoteQrSessionUrls(req, "signToken", record.token);
     res.status(201).json({
       token: record.token,
       repairId: record.repairId,
       ticketNumber: repair.ticketNumber,
       expiresAt: record.expiresAt,
-      mobileOrigin: getSmartphoneBaseOrigin(req)
+      ...qrUrls
     });
   });
   const PRINT_SESSION_TTL_MS = 10 * 60 * 1e3;
@@ -39341,7 +39393,7 @@ async function startServer() {
     }
     res.json({ status: "pending", expiresAt: session.expiresAt });
   });
-  app.post("/api/operators/signature-session", requireAuth, requireAdmin, (req, res) => {
+  app.post("/api/operators/signature-session", requireAuth, requireAdmin, async (req, res) => {
     pruneSignatureSessions();
     const rawOperatorId = typeof req.body?.operatorId === "string" ? req.body.operatorId.trim() : "";
     const rawOperatorName = typeof req.body?.operatorName === "string" ? req.body.operatorName.trim().slice(0, 80) : "";
@@ -39377,12 +39429,13 @@ async function startServer() {
       completed: false
     };
     signatureSessions.set(token, record);
+    const qrUrls = await resolveRemoteQrSessionUrls(req, "signToken", record.token);
     res.status(201).json({
       token: record.token,
       operatorId: record.operatorId,
       operatorName: record.operatorName,
       expiresAt: record.expiresAt,
-      mobileOrigin: getSmartphoneBaseOrigin(req)
+      ...qrUrls
     });
   });
   app.get("/api/operators/signature-session/:token", requireAuth, requireAdmin, (req, res) => {
@@ -39414,7 +39467,7 @@ async function startServer() {
     }
     res.json({ status: "pending", expiresAt: session.expiresAt });
   });
-  app.post("/api/used-purchases/signature-session", requireAuth, (req, res) => {
+  app.post("/api/used-purchases/signature-session", requireAuth, async (req, res) => {
     pruneSignatureSessions();
     const rawUsedPurchaseId = typeof req.body?.usedPurchaseId === "string" ? req.body.usedPurchaseId.trim().slice(0, 80) : "";
     const rawSellerName = sanitizeSafeDatabaseText(asString(req.body?.sellerName, "")).trim().slice(0, 120);
@@ -39448,13 +39501,14 @@ async function startServer() {
       completed: false
     };
     signatureSessions.set(token, record);
+    const qrUrls = await resolveRemoteQrSessionUrls(req, "signToken", record.token);
     res.status(201).json({
       token: record.token,
       usedPurchaseId: record.usedPurchaseId,
       sellerName: resolvedSellerName,
       deviceLabel: resolvedDeviceLabel,
       expiresAt: record.expiresAt,
-      mobileOrigin: getSmartphoneBaseOrigin(req)
+      ...qrUrls
     });
   });
   app.get("/api/used-purchases/signature-session/:token", requireAuth, (req, res) => {
@@ -39684,7 +39738,7 @@ async function startServer() {
     }
   };
   const checkPublicPhotoRateLimit = (req, res) => {
-    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    const ip = resolvePublicClientIp(req);
     const nowMs = Date.now();
     const bucket = publicPhotoRateMap.get(ip);
     if (!bucket || nowMs > bucket.resetAt) {
@@ -39703,7 +39757,7 @@ async function startServer() {
     }
     return true;
   };
-  app.post("/api/repairs/:id/photo-session", requireAuth, (req, res) => {
+  app.post("/api/repairs/:id/photo-session", requireAuth, async (req, res) => {
     prunePhotoSessions();
     const repair = db.getData().repairs.find((r) => r.id === req.params.id);
     if (!repair) {
@@ -39728,6 +39782,7 @@ async function startServer() {
     };
     photoSessions.set(token, record);
     const existingCount = target === "attachments" ? repair.attachments?.length ?? 0 : repair.aestheticPhotos?.length ?? 0;
+    const qrUrls = await resolveRemoteQrSessionUrls(req, "photoToken", record.token);
     res.status(201).json({
       token: record.token,
       repairId: record.repairId,
@@ -39736,7 +39791,7 @@ async function startServer() {
       expiresAt: record.expiresAt,
       existingCount,
       maxPhotos: MAX_DEVICE_PHOTOS,
-      mobileOrigin: getSmartphoneBaseOrigin(req)
+      ...qrUrls
     });
   });
   app.get("/api/repairs/:id/photo-session/:token", requireAuth, (req, res) => {
@@ -39779,7 +39834,7 @@ async function startServer() {
       maxPhotos: MAX_DEVICE_PHOTOS
     });
   });
-  app.post("/api/used-purchases/document-session", requireAuth, (req, res) => {
+  app.post("/api/used-purchases/document-session", requireAuth, async (req, res) => {
     prunePhotoSessions();
     const rawUsedPurchaseId = typeof req.body?.usedPurchaseId === "string" ? req.body.usedPurchaseId.trim() : "";
     const existingPurchase = rawUsedPurchaseId ? db.getData().usedPurchases.find((u) => u.id === rawUsedPurchaseId) : void 0;
@@ -39807,13 +39862,14 @@ async function startServer() {
       uploadedIds: []
     };
     photoSessions.set(token, record);
+    const qrUrls = await resolveRemoteQrSessionUrls(req, "photoToken", record.token);
     res.status(201).json({
       token: record.token,
       target: record.target,
       expiresAt: record.expiresAt,
       existingCount,
       maxPhotos: MAX_USED_PURCHASE_DOCUMENTS,
-      mobileOrigin: getSmartphoneBaseOrigin(req)
+      ...qrUrls
     });
   });
   app.get("/api/used-purchases/document-session/:token", requireAuth, (req, res) => {
@@ -40181,7 +40237,7 @@ async function startServer() {
       }
     }
   };
-  app.post("/api/repairs/:id/aesthetic-proof-session", requireAuth, (req, res) => {
+  app.post("/api/repairs/:id/aesthetic-proof-session", requireAuth, async (req, res) => {
     pruneAestheticProofSessions();
     const repair = db.getData().repairs.find((r) => r.id === req.params.id);
     if (!repair) {
@@ -40191,12 +40247,13 @@ async function startServer() {
     const nowMs = Date.now();
     for (const rec of aestheticProofSessions.values()) {
       if (rec.repairId === repair.id && rec.expiresAt - nowMs > 24 * 60 * 60 * 1e3) {
+        const qrUrls2 = await resolveRemoteQrSessionUrls(req, "proofToken", rec.token);
         res.status(200).json({
           token: rec.token,
           repairId: rec.repairId,
           ticketNumber: repair.ticketNumber,
           expiresAt: rec.expiresAt,
-          mobileOrigin: getSmartphoneBaseOrigin(req)
+          ...qrUrls2
         });
         return;
       }
@@ -40209,12 +40266,13 @@ async function startServer() {
       expiresAt: nowMs + AESTHETIC_PROOF_TTL_MS
     };
     aestheticProofSessions.set(token, record);
+    const qrUrls = await resolveRemoteQrSessionUrls(req, "proofToken", record.token);
     res.status(201).json({
       token: record.token,
       repairId: record.repairId,
       ticketNumber: repair.ticketNumber,
       expiresAt: record.expiresAt,
-      mobileOrigin: getSmartphoneBaseOrigin(req)
+      ...qrUrls
     });
   });
   app.get("/api/public/aesthetic-proof/:token", (req, res) => {
@@ -40292,10 +40350,7 @@ async function startServer() {
     }
   };
   const checkPublicPatternRateLimit = (req, res) => {
-    const rawRemoteAddr = req.socket.remoteAddress || "";
-    const isLoopbackPeer = rawRemoteAddr === "127.0.0.1" || rawRemoteAddr === "::1" || rawRemoteAddr === "::ffff:127.0.0.1";
-    const trustedRemoteIp = isLoopbackPeer && req.headers[REMOTE_GATEWAY_SECRET_HEADER] === remoteTunnelManager.gatewaySecret && typeof req.headers[REMOTE_CLIENT_IP_HEADER] === "string" && req.headers[REMOTE_CLIENT_IP_HEADER].trim().length > 0 ? req.headers[REMOTE_CLIENT_IP_HEADER].trim() : null;
-    const ip = trustedRemoteIp || req.ip || rawRemoteAddr || "unknown";
+    const ip = resolvePublicClientIp(req);
     const nowMs = Date.now();
     const bucket = publicPatternRateMap.get(ip);
     if (!bucket || nowMs > bucket.resetAt) {
@@ -40336,40 +40391,13 @@ async function startServer() {
       completed: false
     };
     patternSessions.set(token, record);
-    const forwardedProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0]?.trim().toLowerCase();
-    const proto = forwardedProto === "https" || forwardedProto === "http" ? forwardedProto : req.protocol || "http";
-    const hostHeader = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0]?.trim();
-    const requestOrigin = hostHeader ? `${proto}://${hostHeader}` : `http://localhost:${PORT}`;
-    const lanIps = extractLanIpv4Addresses(os5.networkInterfaces());
-    const configuredPublicOrigin = normalizePublicBaseUrl(process.env.PUBLIC_APP_URL);
-    let requestHostname = "localhost";
-    let requestIsHttps = false;
-    try {
-      const parsedOrigin = new URL(requestOrigin);
-      requestHostname = parsedOrigin.hostname;
-      requestIsHttps = parsedOrigin.protocol === "https:";
-    } catch {
-    }
-    const needsTunnel = !configuredPublicOrigin && (!requestIsHttps || isPrivateOrLocalHostname(requestHostname));
-    const tunnelResult = needsTunnel ? await remoteTunnelManager.ensurePublicUrl() : { url: null, error: void 0 };
-    const urlInfo = buildPatternSessionUrls({
-      token: record.token,
-      requestOrigin,
-      lanIp: lanIps[0],
-      port: PORT,
-      configuredPublicOrigin,
-      tunnelBaseUrl: tunnelResult.url,
-      remoteError: tunnelResult.error
-    });
+    const qrUrls = await resolveRemoteQrSessionUrls(req, "patternToken", record.token);
     res.status(201).json({
       token: record.token,
       repairId: record.repairId,
       ticketNumber: repair.ticketNumber,
       expiresAt: record.expiresAt,
-      remoteUrl: urlInfo.remoteUrl,
-      lanUrl: urlInfo.lanUrl,
-      remoteMode: urlInfo.remoteMode,
-      ...urlInfo.remoteError ? { remoteError: urlInfo.remoteError } : {}
+      ...qrUrls
     });
   });
   app.get("/api/repairs/:id/pattern-session/:token", requireAuth, (req, res) => {

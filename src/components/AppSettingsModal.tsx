@@ -66,7 +66,9 @@ import type {
 } from '../../shared/types';
 import { api } from '../utils/api';
 import { copyTextToClipboard } from '../utils/clipboard';
+import { resolveQrSessionLink, type QrRemoteMode } from '../utils/qrSessionUrl';
 import { FolderBrowserModal } from './FolderBrowserModal';
+import { QrRemoteStatusBadge } from './QrRemoteStatusBadge';
 import {
   ReceiptConditionsSettingsPanel,
   RepairStatusesSettingsPanel,
@@ -251,6 +253,8 @@ export function AppSettingsModal({
   const [techQrToken, setTechQrToken] = useState<string | null>(null);
   const [techQrExpiresAt, setTechQrExpiresAt] = useState<number | null>(null);
   const [techQrSignUrl, setTechQrSignUrl] = useState('');
+  const [techQrRemoteMode, setTechQrRemoteMode] = useState<QrRemoteMode | null>(null);
+  const [techQrRemoteNotice, setTechQrRemoteNotice] = useState('');
   const [techQrImageUrl, setTechQrImageUrl] = useState('');
   const [techQrRemainingMs, setTechQrRemainingMs] = useState(0);
   const [techQrCopied, setTechQrCopied] = useState(false);
@@ -271,6 +275,8 @@ export function AppSettingsModal({
     setTechQrToken(null);
     setTechQrExpiresAt(null);
     setTechQrSignUrl('');
+    setTechQrRemoteMode(null);
+    setTechQrRemoteNotice('');
     setTechQrImageUrl('');
     setTechQrRemainingMs(0);
     setTechQrCopied(false);
@@ -282,6 +288,7 @@ export function AppSettingsModal({
     setTechQrTarget(target);
     setTechQrLoading(true);
     setTechQrError('');
+    setTechQrRemoteNotice('');
     setTechQrCopied(false);
     setTechQrToken(null);
     setTechQrImageUrl('');
@@ -292,9 +299,8 @@ export function AppSettingsModal({
           ? { operatorId: target.operatorId, operatorName: target.operatorName }
           : { operatorName: target.operatorName }
       );
-      const url = new URL(session.mobileOrigin || window.location.origin);
-      url.searchParams.set('signToken', session.token);
-      const fullUrl = url.toString();
+      const { fullUrl, remoteMode: resolvedMode, remoteNotice: resolvedNotice } =
+        resolveQrSessionLink(session, 'signToken');
       const qrDataUrl = await QRCode.toDataURL(fullUrl, {
         width: 220,
         margin: 2,
@@ -307,6 +313,8 @@ export function AppSettingsModal({
       setTechQrToken(session.token);
       setTechQrExpiresAt(session.expiresAt);
       setTechQrSignUrl(fullUrl);
+      setTechQrRemoteMode(resolvedMode);
+      setTechQrRemoteNotice(resolvedNotice);
       setTechQrImageUrl(qrDataUrl);
       setTechQrRemainingMs(Math.max(0, session.expiresAt - Date.now()));
     } catch (err) {
@@ -2169,6 +2177,7 @@ export function AppSettingsModal({
                 <div
                   data-testid="tech-signature-qr-panel"
                   data-sign-url={techQrSignUrl}
+                  data-remote-mode={techQrRemoteMode ?? ''}
                   className="flex flex-col items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/50 px-5 py-4 text-center"
                 >
                   <div className="mb-2 inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
@@ -2179,13 +2188,13 @@ export function AppSettingsModal({
                   </div>
 
                   {techQrLoading || (!techQrImageUrl && !techQrError) ? (
-                    <div className="my-3 flex h-[188px] w-[188px] flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+                    <div className="my-3 flex h-[188px] w-[188px] flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3">
                       <Loader2
                         className="h-7 w-7 animate-spin text-[var(--app-accent)]"
                         aria-hidden="true"
                       />
-                      <span className="text-xs font-medium text-slate-500">
-                        Generazione QR Code...
+                      <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                        Attivazione link remoto e QR Code...
                       </span>
                     </div>
                   ) : techQrError ? (
@@ -2206,6 +2215,12 @@ export function AppSettingsModal({
                           className="block h-[188px] w-[188px]"
                         />
                       </div>
+
+                      <QrRemoteStatusBadge
+                        remoteMode={techQrRemoteMode}
+                        remoteNotice={techQrRemoteNotice}
+                        testId="tech-signature-remote-status"
+                      />
 
                       <div className="mt-1 flex flex-wrap items-center justify-center gap-3 text-xs text-slate-600 dark:text-slate-300">
                         <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-400">

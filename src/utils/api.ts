@@ -934,12 +934,19 @@ export interface PublicPrintSessionPayload {
   expiresAt: number;
 }
 
-export interface SignatureSessionCreateResponse {
+export interface RemoteQrSessionFields {
+  remoteUrl?: string | null;
+  lanUrl?: string;
+  remoteMode?: 'tunnel' | 'public_origin' | 'lan_only';
+  remoteError?: string;
+  mobileOrigin?: string;
+}
+
+export interface SignatureSessionCreateResponse extends RemoteQrSessionFields {
   token: string;
   repairId: string;
   ticketNumber: string;
   expiresAt: number;
-  mobileOrigin?: string;
 }
 
 export interface SignatureSessionStatusResponse {
@@ -949,12 +956,11 @@ export interface SignatureSessionStatusResponse {
   signatureDataUrl?: string;
 }
 
-export interface OperatorSignatureSessionCreateResponse {
+export interface OperatorSignatureSessionCreateResponse extends RemoteQrSessionFields {
   token: string;
   operatorId?: string;
   operatorName: string;
   expiresAt: number;
-  mobileOrigin?: string;
 }
 
 export interface OperatorSignatureSessionStatusResponse {
@@ -966,13 +972,12 @@ export interface OperatorSignatureSessionStatusResponse {
   settings?: ShopSettings;
 }
 
-export interface UsedPurchaseSignatureSessionCreateResponse {
+export interface UsedPurchaseSignatureSessionCreateResponse extends RemoteQrSessionFields {
   token: string;
   usedPurchaseId?: string;
   sellerName: string;
   deviceLabel: string;
   expiresAt: number;
-  mobileOrigin?: string;
 }
 
 export interface PublicSignatureSessionInfo {
@@ -986,7 +991,7 @@ export interface PublicSignatureSessionInfo {
   signedAt?: string;
 }
 
-export interface PhotoSessionCreateResponse {
+export interface PhotoSessionCreateResponse extends RemoteQrSessionFields {
   token: string;
   repairId: string;
   target?: 'aestheticPhotos' | 'attachments';
@@ -994,7 +999,6 @@ export interface PhotoSessionCreateResponse {
   expiresAt: number;
   existingCount: number;
   maxPhotos: number;
-  mobileOrigin?: string;
 }
 
 export interface PhotoSessionStatusResponse {
@@ -1008,13 +1012,12 @@ export interface PhotoSessionStatusResponse {
   maxPhotos?: number;
 }
 
-export interface UsedPurchaseDocumentSessionCreateResponse {
+export interface UsedPurchaseDocumentSessionCreateResponse extends RemoteQrSessionFields {
   token: string;
   target: 'used_purchase_document';
   expiresAt: number;
   existingCount: number;
   maxPhotos: number;
-  mobileOrigin?: string;
 }
 
 export interface UsedPurchaseDocumentSessionStatusResponse {
@@ -1048,12 +1051,11 @@ export interface PublicPhotoUploadResponse {
   maxPhotos: number;
 }
 
-export interface AestheticProofSessionCreateResponse {
+export interface AestheticProofSessionCreateResponse extends RemoteQrSessionFields {
   token: string;
   repairId: string;
   ticketNumber: string;
   expiresAt: number;
-  mobileOrigin?: string;
 }
 
 export interface PublicAestheticProofPayload {
@@ -1070,15 +1072,11 @@ export interface PublicAestheticProofPayload {
   expiresAt: number;
 }
 
-export interface PatternSessionCreateResponse {
+export interface PatternSessionCreateResponse extends RemoteQrSessionFields {
   token: string;
   repairId: string;
   ticketNumber: string;
   expiresAt: number;
-  remoteUrl?: string | null;
-  lanUrl?: string;
-  remoteMode?: 'tunnel' | 'public_origin' | 'lan_only';
-  remoteError?: string;
 }
 
 export interface PatternSessionStatusResponse {

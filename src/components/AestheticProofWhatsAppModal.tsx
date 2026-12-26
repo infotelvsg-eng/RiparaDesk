@@ -21,6 +21,8 @@ import {
 import type { DevicePhoto, RepairTicket, ShopSettings } from '../../shared/types';
 import { api } from '../utils/api';
 import { copyTextToClipboard } from '../utils/clipboard';
+import { resolveQrSessionLink, type QrRemoteMode } from '../utils/qrSessionUrl';
+import { QrRemoteStatusBadge } from './QrRemoteStatusBadge';
 import { WhatsAppIcon } from './WhatsAppCommunicationModal';
 
 interface AestheticProofWhatsAppModalProps {
@@ -63,6 +65,8 @@ export function AestheticProofWhatsAppModal({
   const [phoneInput, setPhoneInput] = useState('');
   const [messageText, setMessageText] = useState('');
   const [proofUrl, setProofUrl] = useState('');
+  const [proofRemoteMode, setProofRemoteMode] = useState<QrRemoteMode | null>(null);
+  const [proofRemoteNotice, setProofRemoteNotice] = useState('');
   const [loadingProofLink, setLoadingProofLink] = useState(false);
   const [copiedText, setCopiedText] = useState(false);
   const [copiedPhotoId, setCopiedPhotoId] = useState<string | null>(null);
@@ -99,6 +103,8 @@ export function AestheticProofWhatsAppModal({
   useEffect(() => {
     if (!open) {
       setProofUrl('');
+      setProofRemoteMode(null);
+      setProofRemoteNotice('');
       setLoadingProofLink(false);
       setCopiedText(false);
       setCopiedPhotoId(null);
@@ -123,10 +129,11 @@ export function AestheticProofWhatsAppModal({
         .createAestheticProofSession(repair.id)
         .then((session) => {
           if (cancelled) return;
-          const url = new URL(session.mobileOrigin || window.location.origin);
-          url.searchParams.set('proofToken', session.token);
-          const fullUrl = url.toString();
+          const { fullUrl, remoteMode: resolvedMode, remoteNotice: resolvedNotice } =
+            resolveQrSessionLink(session, 'proofToken');
           setProofUrl(fullUrl);
+          setProofRemoteMode(resolvedMode);
+          setProofRemoteNotice(resolvedNotice);
           if (!userEditedMessageRef.current) {
             setMessageText(
               buildAestheticConditionProofWhatsAppMessage(repair, settings.shopName, {
@@ -382,10 +389,21 @@ export function AestheticProofWhatsAppModal({
               ) : loadingProofLink ? (
                 <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
                   <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                  <span>Generazione link in tempo reale...</span>
+                  <span>Attivazione link remoto...</span>
                 </span>
               ) : null}
             </div>
+
+            {proofUrl && proofRemoteMode && (
+              <div className="mt-2">
+                <QrRemoteStatusBadge
+                  remoteMode={proofRemoteMode}
+                  remoteNotice={proofRemoteNotice}
+                  testId="proof-remote-status"
+                  compact
+                />
+              </div>
+            )}
 
             {photos.length === 0 ? (
               <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">

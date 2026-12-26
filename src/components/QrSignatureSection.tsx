@@ -14,6 +14,8 @@ import {
 import { isValidPngSignatureDataUrl } from '../../shared/logic';
 import { api } from '../utils/api';
 import { copyTextToClipboard } from '../utils/clipboard';
+import { resolveQrSessionLink, type QrRemoteMode } from '../utils/qrSessionUrl';
+import { QrRemoteStatusBadge } from './QrRemoteStatusBadge';
 
 interface QrSignatureSectionProps {
   repairId: string;
@@ -63,6 +65,8 @@ export function QrSignatureSection({
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [expiresAt, setExpiresAt] = useState<number | null>(null);
   const [signUrl, setSignUrl] = useState('');
+  const [remoteMode, setRemoteMode] = useState<QrRemoteMode | null>(null);
+  const [remoteNotice, setRemoteNotice] = useState('');
   const [qrImageUrl, setQrImageUrl] = useState('');
   const [remainingMs, setRemainingMs] = useState<number>(0);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -79,6 +83,8 @@ export function QrSignatureSection({
     setSessionToken(null);
     setExpiresAt(null);
     setSignUrl('');
+    setRemoteMode(null);
+    setRemoteNotice('');
     setQrImageUrl('');
     setCopiedLink(false);
     setJustReceived(false);
@@ -88,13 +94,13 @@ export function QrSignatureSection({
     if (!repairId || disabled) return;
     setLoadingQr(true);
     setQrError('');
+    setRemoteNotice('');
     setQrOpen(true);
     setCopiedLink(false);
     try {
       const session = await api.createSignatureSession(repairId);
-      const url = new URL(session.mobileOrigin || window.location.origin);
-      url.searchParams.set('signToken', session.token);
-      const fullUrl = url.toString();
+      const { fullUrl, remoteMode: resolvedMode, remoteNotice: resolvedNotice } =
+        resolveQrSessionLink(session, 'signToken');
       const qrDataUrl = await QRCode.toDataURL(fullUrl, {
         width: 240,
         margin: 2,
@@ -107,6 +113,8 @@ export function QrSignatureSection({
       setSessionToken(session.token);
       setExpiresAt(session.expiresAt);
       setSignUrl(fullUrl);
+      setRemoteMode(resolvedMode);
+      setRemoteNotice(resolvedNotice);
       setQrImageUrl(qrDataUrl);
       setRemainingMs(Math.max(0, session.expiresAt - Date.now()));
     } catch (err) {
@@ -224,6 +232,7 @@ export function QrSignatureSection({
       <div
         data-testid="signature-qr-panel"
         data-sign-url={signUrl}
+        data-remote-mode={remoteMode ?? ''}
         className="mx-auto flex max-w-xl flex-col items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 px-6 py-4 text-center"
       >
         <div className="mb-2 inline-flex items-center gap-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
@@ -232,9 +241,11 @@ export function QrSignatureSection({
         </div>
 
         {loadingQr || (!qrImageUrl && !qrError) ? (
-          <div className="my-4 flex h-[204px] w-[204px] flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+          <div className="my-4 flex h-[204px] w-[204px] flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3">
             <Loader2 className="h-7 w-7 animate-spin text-[var(--app-accent)]" aria-hidden="true" />
-            <span className="text-xs font-medium text-slate-500">Generazione QR Code...</span>
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Attivazione link remoto e QR Code...
+            </span>
           </div>
         ) : qrError ? (
           <div
@@ -255,6 +266,12 @@ export function QrSignatureSection({
                 className="block h-[196px] w-[196px] sm:h-[204px] sm:w-[204px]"
               />
             </div>
+
+            <QrRemoteStatusBadge
+              remoteMode={remoteMode}
+              remoteNotice={remoteNotice}
+              testId="signature-remote-status"
+            />
 
             <div className="mt-1 flex flex-wrap items-center justify-center gap-3 text-xs text-slate-600 dark:text-slate-300">
               <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-400">
