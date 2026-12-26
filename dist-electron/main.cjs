@@ -90,7 +90,9 @@ var currentUpdateStatus = {
 };
 function getPersistentDataDir() {
   const customEnv = (process.env.NAS_DB_DIR || "").trim();
-  const target = customEnv ? import_node_path.default.resolve(customEnv) : import_node_path.default.join(import_electron.app.getPath("userData"), "nas-data");
+  const normalizedEnv = customEnv.replace(/^\.[\\/]/, "").replace(/[\\/]+$/, "");
+  const effectiveEnv = normalizedEnv === "00161100" ? "" : customEnv;
+  const target = effectiveEnv ? import_node_path.default.resolve(effectiveEnv) : import_node_path.default.join(import_electron.app.getPath("userData"), "database");
   import_node_fs.default.mkdirSync(target, { recursive: true });
   return target;
 }

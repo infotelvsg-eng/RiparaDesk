@@ -40,8 +40,8 @@ var require_main = __commonJS({
   "node_modules/dotenv/lib/main.js"(exports, module) {
     var fs8 = __require("fs");
     var path7 = __require("path");
-    var os5 = __require("os");
-    var crypto9 = __require("crypto");
+    var os6 = __require("os");
+    var crypto10 = __require("crypto");
     var TIPS = [
       "\u25C8 encrypted .env [www.dotenvx.com]",
       "\u25C8 secrets for agents [www.dotenvx.com]",
@@ -186,7 +186,7 @@ var require_main = __commonJS({
       return null;
     }
     function _resolveHome(envPath) {
-      return envPath[0] === "~" ? path7.join(os5.homedir(), envPath.slice(1)) : envPath;
+      return envPath[0] === "~" ? path7.join(os6.homedir(), envPath.slice(1)) : envPath;
     }
     function _configVault(options) {
       const debug = parseBoolean(process.env.DOTENV_CONFIG_DEBUG || options && options.debug);
@@ -285,7 +285,7 @@ var require_main = __commonJS({
       const authTag = ciphertext.subarray(-16);
       ciphertext = ciphertext.subarray(12, -16);
       try {
-        const aesgcm = crypto9.createDecipheriv("aes-256-gcm", key, nonce);
+        const aesgcm = crypto10.createDecipheriv("aes-256-gcm", key, nonce);
         aesgcm.setAuthTag(authTag);
         return `${aesgcm.update(ciphertext)}${aesgcm.final()}`;
       } catch (error) {
@@ -19733,14 +19733,14 @@ var require_etag = __commonJS({
   "node_modules/etag/index.js"(exports, module) {
     "use strict";
     module.exports = etag;
-    var crypto9 = __require("crypto");
+    var crypto10 = __require("crypto");
     var Stats = __require("fs").Stats;
     var toString = Object.prototype.toString;
     function entitytag(entity) {
       if (entity.length === 0) {
         return '"0-2jmj7l5rSw0yVb/vlWAYkK/YBwk"';
       }
-      var hash = crypto9.createHash("sha1").update(entity, "utf8").digest("base64").substring(0, 27);
+      var hash = crypto10.createHash("sha1").update(entity, "utf8").digest("base64").substring(0, 27);
       var len = typeof entity === "string" ? Buffer.byteLength(entity, "utf8") : entity.length;
       return '"' + len.toString(16) + "-" + hash + '"';
     }
@@ -22649,11 +22649,11 @@ var require_request = __commonJS({
 // node_modules/cookie-signature/index.js
 var require_cookie_signature = __commonJS({
   "node_modules/cookie-signature/index.js"(exports) {
-    var crypto9 = __require("crypto");
+    var crypto10 = __require("crypto");
     exports.sign = function(val, secret) {
       if ("string" !== typeof val) throw new TypeError("Cookie value must be provided as a string.");
       if (null == secret) throw new TypeError("Secret key must be provided.");
-      return val + "." + crypto9.createHmac("sha256", secret).update(val).digest("base64").replace(/\=+$/, "");
+      return val + "." + crypto10.createHmac("sha256", secret).update(val).digest("base64").replace(/\=+$/, "");
     };
     exports.unsign = function(val, secret) {
       if ("string" !== typeof val) throw new TypeError("Signed cookie string must be provided.");
@@ -22662,7 +22662,7 @@ var require_cookie_signature = __commonJS({
       return sha1(mac) == sha1(val) ? str : false;
     };
     function sha1(str) {
-      return crypto9.createHash("sha1").update(str).digest("hex");
+      return crypto10.createHash("sha1").update(str).digest("hex");
     }
   }
 });
@@ -27370,10 +27370,10 @@ var require_websocket_server = __commonJS({
 
 // server.ts
 var import_express = __toESM(require_express2(), 1);
-import crypto8 from "node:crypto";
+import crypto9 from "node:crypto";
 import fs7 from "node:fs";
 import http2 from "node:http";
-import os4 from "node:os";
+import os5 from "node:os";
 import path6 from "node:path";
 import zlib from "node:zlib";
 
@@ -27510,6 +27510,21 @@ function normalizeDeviceBrands(brands) {
 }
 function normalizeHiddenDeviceBrands(hiddenBrands, allBrands) {
   return normalizeHiddenPresets(hiddenBrands, allBrands);
+}
+function normalizeDeviceModels(models) {
+  if (!Array.isArray(models)) return [];
+  const seen = /* @__PURE__ */ new Set();
+  const result = [];
+  for (const raw of models) {
+    if (typeof raw !== "string") continue;
+    const clean = raw.trim().replace(/\s+/g, " ");
+    if (!clean) continue;
+    const key = clean.toLocaleLowerCase("it-IT");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(clean);
+  }
+  return result;
 }
 function normalizeQuickFaults(faults) {
   return normalizePresetList(faults, DEFAULT_QUICK_FAULTS);
@@ -28432,6 +28447,14 @@ function composeCounterOrderCustomerName(firstName, lastName, fallbackName) {
   return (fallbackName || "").trim().replace(/\s+/g, " ");
 }
 var DEFAULT_DELIVERED_ACCESSORIES = "Nessuno";
+function diffItalianCalendarDays(fromDateIso, toDateIso) {
+  const fromMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec((fromDateIso || "").trim());
+  const toMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec((toDateIso || "").trim());
+  if (!fromMatch || !toMatch) return 0;
+  const fromUtc = Date.UTC(Number(fromMatch[1]), Number(fromMatch[2]) - 1, Number(fromMatch[3]));
+  const toUtc = Date.UTC(Number(toMatch[1]), Number(toMatch[2]) - 1, Number(toMatch[3]));
+  return Math.floor((toUtc - fromUtc) / 864e5);
+}
 function sanitizeDeliveryTimeInput(raw) {
   if (typeof raw !== "string") return "";
   const trimmed = raw.trim();
@@ -28676,6 +28699,163 @@ function normalizePrintSettings(raw) {
 }
 function getPrintProfileForDocument(settings, key) {
   return normalizePrintSettings(settings?.printSettings)[key];
+}
+var DEFAULT_USED_VALUATION_LINKS = [
+  {
+    id: "val_1",
+    label: "Valutazione 1",
+    url: "https://ireplace.valutaora.it/gds/valuate"
+  },
+  {
+    id: "val_2",
+    label: "Valutazione 2",
+    url: "https://trovausati.it/valuta"
+  },
+  {
+    id: "val_3",
+    label: "Valutazione 3",
+    url: "https://www.rebuy.it/vendere"
+  }
+];
+var MAX_USED_VALUATION_LINKS = 30;
+function sanitizeUsedValuationUrl(raw) {
+  if (typeof raw !== "string") return "";
+  const cleaned = sanitizeSafeDatabaseText(raw, {
+    multiline: false,
+    strictTicketMode: false
+  }).trim().slice(0, 1e3);
+  if (!cleaned) return "";
+  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(cleaned);
+  const candidate = hasScheme ? cleaned : `https://${cleaned}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return "";
+    }
+    if (!parsed.hostname || !parsed.hostname.includes(".")) {
+      return "";
+    }
+    return parsed.toString();
+  } catch {
+    return "";
+  }
+}
+function normalizeUsedValuationLinks(raw) {
+  if (raw === void 0 || raw === null) {
+    return DEFAULT_USED_VALUATION_LINKS.map((item) => ({ ...item }));
+  }
+  if (!Array.isArray(raw)) {
+    return DEFAULT_USED_VALUATION_LINKS.map((item) => ({ ...item }));
+  }
+  const out = [];
+  const usedIds = /* @__PURE__ */ new Set();
+  for (let i = 0; i < raw.length && out.length < MAX_USED_VALUATION_LINKS; i++) {
+    const entry = raw[i];
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry;
+    const safeUrl = sanitizeUsedValuationUrl(rec.url);
+    if (!safeUrl) continue;
+    const rawLabel = typeof rec.label === "string" ? sanitizeSafeDatabaseText(rec.label, { multiline: false, strictTicketMode: true }).trim().slice(0, 80) : "";
+    const label = rawLabel || `Valutazione ${out.length + 1}`;
+    let id = typeof rec.id === "string" ? rec.id.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 60) : "";
+    if (!id || usedIds.has(id)) {
+      id = `val_${out.length + 1}`;
+      let suffix = 2;
+      while (usedIds.has(id)) {
+        id = `val_${out.length + 1}_${suffix++}`;
+      }
+    }
+    usedIds.add(id);
+    out.push({ id, label, url: safeUrl });
+  }
+  return out;
+}
+function normalizeUsedPurchasePaymentMethod(raw) {
+  return raw === "bonifico" ? "bonifico" : "contanti";
+}
+var MAX_USED_PURCHASE_DOCUMENTS = 6;
+var USED_DOC_MEDIA_URL_REGEX = /^\/api\/media\/[a-f0-9]{32}\.(?:png|jpg|jpeg|webp|pdf)$/;
+var USED_DOC_DATA_URL_REGEX = /^data:(?:image\/(?:png|jpeg|jpg|webp)|application\/pdf);base64,[A-Za-z0-9+/=]+$/;
+var MAX_USED_DOC_DATA_URL_LENGTH = 14e6;
+function isValidUsedPurchaseDocumentDataUrl(value) {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (USED_DOC_MEDIA_URL_REGEX.test(trimmed)) return true;
+  if (trimmed.length > MAX_USED_DOC_DATA_URL_LENGTH) return false;
+  return USED_DOC_DATA_URL_REGEX.test(trimmed);
+}
+function sanitizeUsedPurchaseProgressiveNumber(raw) {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return String(Math.floor(raw));
+  }
+  if (typeof raw !== "string") return "";
+  return raw.replace(/[\r\n\t]+/g, " ").replace(/[^\p{L}\p{N}\s./_-]/gu, "").trim().slice(0, 24);
+}
+function extractProgressiveInteger(value) {
+  const clean = sanitizeUsedPurchaseProgressiveNumber(value);
+  if (!clean) return null;
+  if (/^\d+$/.test(clean)) {
+    const parsed = Number.parseInt(clean, 10);
+    return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null;
+  }
+  return null;
+}
+function canonicalProgressiveKey(value) {
+  const clean = sanitizeUsedPurchaseProgressiveNumber(value);
+  if (!clean) return "";
+  const intVal = extractProgressiveInteger(clean);
+  if (intVal !== null) return `#${intVal}`;
+  return clean.toLowerCase();
+}
+function findNextUsedPurchaseProgressiveNumber(purchases) {
+  const used = /* @__PURE__ */ new Set();
+  for (const item of purchases) {
+    const n = extractProgressiveInteger(item.progressiveNumber);
+    if (n !== null) used.add(n);
+  }
+  let candidate = 1;
+  while (used.has(candidate)) {
+    candidate += 1;
+  }
+  return String(candidate);
+}
+function hasDuplicateUsedPurchaseProgressiveNumber(purchases, candidate, excludeId) {
+  const targetKey = canonicalProgressiveKey(candidate);
+  if (!targetKey) return false;
+  return purchases.some((item) => {
+    if (excludeId && item.id === excludeId) return false;
+    return canonicalProgressiveKey(item.progressiveNumber) === targetKey;
+  });
+}
+function backfillUsedPurchaseProgressiveNumbers(purchases) {
+  if (!Array.isArray(purchases) || purchases.length === 0) return [];
+  const missing = purchases.filter(
+    (item) => !sanitizeUsedPurchaseProgressiveNumber(item.progressiveNumber)
+  );
+  if (missing.length === 0) return purchases;
+  const used = /* @__PURE__ */ new Set();
+  for (const item of purchases) {
+    const n = extractProgressiveInteger(item.progressiveNumber);
+    if (n !== null) used.add(n);
+  }
+  const missingOrdered = [...missing].sort((a, b) => {
+    const aKey = `${a.purchaseDate || ""} ${a.purchaseTime || ""} ${a.createdAt || ""}`;
+    const bKey = `${b.purchaseDate || ""} ${b.purchaseTime || ""} ${b.createdAt || ""}`;
+    return aKey.localeCompare(bKey);
+  });
+  const assignedById = /* @__PURE__ */ new Map();
+  let nextNum = 1;
+  for (const item of missingOrdered) {
+    while (used.has(nextNum)) nextNum += 1;
+    used.add(nextNum);
+    assignedById.set(item.id, String(nextNum));
+    nextNum += 1;
+  }
+  return purchases.map((item) => {
+    const assigned = assignedById.get(item.id);
+    return assigned ? { ...item, progressiveNumber: assigned } : item;
+  });
 }
 
 // shared/repairImportExport.ts
@@ -31719,6 +31899,28 @@ function normalizeElementColorOverrides(input) {
   }
   return result;
 }
+var MIN_REPAIR_LIST_TEXT_PX = 9;
+var MAX_REPAIR_LIST_TEXT_PX = 26;
+var SAFE_REPAIR_TEXT_GROUP_KEY_RE = /^[a-z0-9-]{1,40}$/;
+function normalizeRepairsListTextSizes(input) {
+  if (!input || typeof input !== "object") return {};
+  const result = {};
+  let count = 0;
+  for (const [rawKey, rawVal] of Object.entries(input)) {
+    if (count >= 40) break;
+    const key = typeof rawKey === "string" ? rawKey.trim().toLowerCase() : "";
+    if (!SAFE_REPAIR_TEXT_GROUP_KEY_RE.test(key)) continue;
+    const parsed = Number(rawVal);
+    if (!Number.isFinite(parsed)) continue;
+    const clamped = Math.max(
+      MIN_REPAIR_LIST_TEXT_PX,
+      Math.min(MAX_REPAIR_LIST_TEXT_PX, Math.round(parsed))
+    );
+    result[key] = clamped;
+    count += 1;
+  }
+  return result;
+}
 var DEFAULT_APP_THEME = {
   mode: "chiaro",
   accent: "blu",
@@ -31748,6 +31950,7 @@ var VALID_FONT_FAMILIES = ["jakarta", "sistema", "inter", "mono"];
 var VALID_CONTRASTS = ["standard", "alto"];
 function normalizeAppTheme(input) {
   const elementOverrides = normalizeElementColorOverrides(input?.elementOverrides);
+  const repairsListTextSizes = normalizeRepairsListTextSizes(input?.repairsListTextSizes);
   const normalized = {
     mode: input?.mode && VALID_MODES.includes(input.mode) ? input.mode : DEFAULT_APP_THEME.mode,
     accent: input?.accent && VALID_ACCENTS.includes(input.accent) ? input.accent : DEFAULT_APP_THEME.accent,
@@ -31769,6 +31972,9 @@ function normalizeAppTheme(input) {
   };
   if (Object.keys(elementOverrides).length > 0) {
     normalized.elementOverrides = elementOverrides;
+  }
+  if (Object.keys(repairsListTextSizes).length > 0) {
+    normalized.repairsListTextSizes = repairsListTextSizes;
   }
   return normalized;
 }
@@ -32058,10 +32264,23 @@ var LocalMediaStore = class {
       ...nextSignature !== void 0 ? { customerSignature: nextSignature } : {}
     };
   }
+  externalizeUsedPurchase(purchase) {
+    const nextSignature = purchase.sellerSignature ? this.externalizeDataUrl(purchase.sellerSignature) : purchase.sellerSignature;
+    const nextDocuments = Array.isArray(purchase.documentAttachments) ? purchase.documentAttachments.map((doc) => ({
+      ...doc,
+      dataUrl: this.externalizeDataUrl(doc.dataUrl)
+    })) : purchase.documentAttachments;
+    return {
+      ...purchase,
+      ...nextSignature !== void 0 ? { sellerSignature: nextSignature } : {},
+      ...nextDocuments !== void 0 ? { documentAttachments: nextDocuments } : {}
+    };
+  }
   externalizeSettings(settings) {
     return {
       ...settings,
       shopLogo: settings.shopLogo ? this.externalizeDataUrl(settings.shopLogo) : "",
+      ...settings.shopStamp !== void 0 ? { shopStamp: settings.shopStamp ? this.externalizeDataUrl(settings.shopStamp) : "" } : {},
       ...settings.technicianSignature ? { technicianSignature: this.externalizeDataUrl(settings.technicianSignature) } : {}
     };
   }
@@ -32130,9 +32349,22 @@ var LocalMediaStore = class {
           }))
         } : {}
       })),
+      ...Array.isArray(snapshot.usedPurchases) ? {
+        usedPurchases: snapshot.usedPurchases.map((u) => ({
+          ...u,
+          ...u.sellerSignature ? { sellerSignature: remap(u.sellerSignature) } : {},
+          ...Array.isArray(u.documentAttachments) ? {
+            documentAttachments: u.documentAttachments.map((d) => ({
+              ...d,
+              dataUrl: remap(d.dataUrl) ?? d.dataUrl
+            }))
+          } : {}
+        }))
+      } : {},
       settings: {
         ...snapshot.settings,
         shopLogo: remap(snapshot.settings.shopLogo) ?? snapshot.settings.shopLogo ?? "",
+        ...snapshot.settings.shopStamp ? { shopStamp: remap(snapshot.settings.shopStamp) } : {},
         ...snapshot.settings.technicianSignature ? { technicianSignature: remap(snapshot.settings.technicianSignature) } : {}
       }
     };
@@ -32152,10 +32384,19 @@ var LocalMediaStore = class {
         for (const a of r.attachments) addIfMedia(a?.dataUrl);
       }
     }
+    if (Array.isArray(data.usedPurchases)) {
+      for (const u of data.usedPurchases) {
+        addIfMedia(u.sellerSignature);
+        if (Array.isArray(u.documentAttachments)) {
+          for (const doc of u.documentAttachments) addIfMedia(doc?.dataUrl);
+        }
+      }
+    }
     for (const op of data.operators) {
       addIfMedia(op.signatureDataUrl);
     }
     addIfMedia(data.settings.shopLogo);
+    addIfMedia(data.settings.shopStamp);
     addIfMedia(data.settings.technicianSignature);
     return refs;
   }
@@ -32269,6 +32510,57 @@ import crypto4 from "node:crypto";
 import fs5 from "node:fs";
 import path4 from "node:path";
 import { DatabaseSync } from "node:sqlite";
+
+// shared/license.ts
+var LICENSE_SERIAL_PREFIX = "RSFT";
+var LICENSE_SERIAL_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+var LICENSE_SERIAL_REGEX = /^RSFT-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/;
+function normalizeLicensePlan(raw) {
+  const v = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (v === "trial" || v === "standard" || v === "pro" || v === "enterprise") {
+    return v;
+  }
+  return "standard";
+}
+function normalizeLicenseStatus(raw) {
+  const v = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (v === "attivo" || v === "sospeso" || v === "revocato" || v === "scaduto") {
+    return v;
+  }
+  return "attivo";
+}
+function normalizeSerialKey(raw) {
+  const cleaned = String(raw || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (!cleaned) return "";
+  const body = cleaned.startsWith(LICENSE_SERIAL_PREFIX) ? cleaned.slice(LICENSE_SERIAL_PREFIX.length) : cleaned;
+  const trimmed = body.slice(0, 16);
+  const chunks = [LICENSE_SERIAL_PREFIX];
+  for (let i = 0; i < trimmed.length; i += 4) {
+    chunks.push(trimmed.slice(i, i + 4));
+  }
+  return chunks.join("-");
+}
+function isValidSerialFormat(serial) {
+  return LICENSE_SERIAL_REGEX.test(normalizeSerialKey(serial));
+}
+function maskSerialKey(serial) {
+  const norm = normalizeSerialKey(serial);
+  const parts = norm.split("-");
+  if (parts.length !== 5) return "****";
+  return `${parts[0]}-${parts[1]}-****-****-${parts[4]}`;
+}
+function computeEffectiveLicenseStatus(record, todayIso = getItalianDateInputValue(/* @__PURE__ */ new Date())) {
+  if (record.status === "revocato") return "revocato";
+  if (record.status === "sospeso") return "sospeso";
+  const exp = (record.expiresAt || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(exp)) {
+    const diff = diffItalianCalendarDays(todayIso, exp);
+    if (diff < 0) return "scaduto";
+  }
+  return record.status === "scaduto" ? "scaduto" : "attivo";
+}
+
+// server/sqliteStore.ts
 var SCHEMA_VERSION = "1";
 var SqliteStore = class {
   constructor(dbFilePath) {
@@ -32454,6 +32746,45 @@ var SqliteStore = class {
       );
       CREATE INDEX IF NOT EXISTS idx_reminders_date ON reminders(date);
       CREATE INDEX IF NOT EXISTS idx_reminders_status ON reminders(status);
+
+      CREATE TABLE IF NOT EXISTS used_purchases (
+        id TEXT PRIMARY KEY,
+        purchase_date TEXT NOT NULL,
+        seller_name TEXT,
+        brand TEXT,
+        model TEXT,
+        imei_or_serial TEXT,
+        payment_method TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        payload_json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_used_purchases_date ON used_purchases(purchase_date DESC);
+      CREATE INDEX IF NOT EXISTS idx_used_purchases_imei ON used_purchases(imei_or_serial);
+
+      CREATE TABLE IF NOT EXISTS licenses (
+        id TEXT PRIMARY KEY,
+        serial_key TEXT NOT NULL UNIQUE,
+        customer_name TEXT NOT NULL,
+        customer_company TEXT,
+        customer_email TEXT,
+        customer_phone TEXT,
+        customer_vat TEXT,
+        plan TEXT NOT NULL DEFAULT 'standard',
+        status TEXT NOT NULL DEFAULT 'attivo',
+        max_activations INTEGER NOT NULL DEFAULT 1,
+        bound_installations_json TEXT NOT NULL DEFAULT '[]',
+        issued_at TEXT NOT NULL,
+        activated_at TEXT,
+        expires_at TEXT,
+        notes TEXT,
+        created_by TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_licenses_serial ON licenses(serial_key);
+      CREATE INDEX IF NOT EXISTS idx_licenses_status ON licenses(status);
+      CREATE INDEX IF NOT EXISTS idx_licenses_created_at ON licenses(created_at DESC);
     `);
     if (!this.getMeta("schema_version")) {
       this.setMeta("schema_version", SCHEMA_VERSION);
@@ -32480,6 +32811,36 @@ var SqliteStore = class {
     const fresh = crypto4.randomBytes(32).toString("hex");
     this.setMeta("media_hmac_key", fresh);
     return fresh;
+  }
+  getOrCreateInstallationId() {
+    const existing = this.getMeta("installation_id");
+    if (existing && /^INST-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{4}$/.test(existing)) {
+      return existing;
+    }
+    const hex = crypto4.randomBytes(6).toString("hex").toUpperCase();
+    const fresh = `INST-${hex.slice(0, 4)}-${hex.slice(4, 8)}-${hex.slice(8, 12)}`;
+    this.setMeta("installation_id", fresh);
+    return fresh;
+  }
+  getOrCreateLicenseSigningSecret() {
+    const existing = this.getMeta("license_signing_secret");
+    if (existing && /^[a-f0-9]{64}$/.test(existing)) {
+      return existing;
+    }
+    const fresh = crypto4.randomBytes(32).toString("hex");
+    this.setMeta("license_signing_secret", fresh);
+    return fresh;
+  }
+  getActiveLicenseSerial() {
+    return (this.getMeta("active_license_serial") || "").trim();
+  }
+  setActiveLicenseSerial(serial) {
+    const clean = (serial || "").trim();
+    if (!clean) {
+      this.conn.prepare("DELETE FROM meta WHERE key = ?").run("active_license_serial");
+      return;
+    }
+    this.setMeta("active_license_serial", clean);
   }
   isInitialized() {
     return this.getMeta("initialized") === "1" && this.getMeta("settings_json") !== null;
@@ -32543,6 +32904,9 @@ var SqliteStore = class {
     const reminders = parseJsonRows(
       "SELECT payload_json FROM reminders ORDER BY created_at DESC"
     );
+    const usedPurchases = parseJsonRows(
+      "SELECT payload_json FROM used_purchases ORDER BY purchase_date DESC, created_at DESC"
+    );
     let settings;
     if (settingsRaw) {
       try {
@@ -32570,6 +32934,7 @@ var SqliteStore = class {
       spares,
       appointments,
       reminders,
+      usedPurchases,
       settings,
       ticketCountersByYear
     };
@@ -32582,6 +32947,7 @@ var SqliteStore = class {
       this.conn.exec("DELETE FROM spares;");
       this.conn.exec("DELETE FROM appointments;");
       this.conn.exec("DELETE FROM reminders;");
+      this.conn.exec("DELETE FROM used_purchases;");
       const insertOp = this.conn.prepare(
         `INSERT INTO operators (id, username, display_name, role, active, created_at, password_hash, signature_url, signature_signed_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -32690,6 +33056,26 @@ var SqliteStore = class {
           r.createdAt || (/* @__PURE__ */ new Date()).toISOString(),
           r.updatedAt || (/* @__PURE__ */ new Date()).toISOString(),
           JSON.stringify(r)
+        );
+      }
+      const insertUsedPurchase = this.conn.prepare(
+        `INSERT INTO used_purchases (
+           id, purchase_date, seller_name, brand, model, imei_or_serial,
+           payment_method, created_at, updated_at, payload_json
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const u of state.usedPurchases || []) {
+        insertUsedPurchase.run(
+          u.id,
+          u.purchaseDate || "",
+          `${u.sellerLastName || ""} ${u.sellerFirstName || ""}`.trim(),
+          u.brand || "",
+          u.model || "",
+          u.imeiOrSerial || "",
+          u.paymentMethod || "contanti",
+          u.createdAt || (/* @__PURE__ */ new Date()).toISOString(),
+          u.updatedAt || (/* @__PURE__ */ new Date()).toISOString(),
+          JSON.stringify(u)
         );
       }
       this.setMeta("settings_json", JSON.stringify(state.settings));
@@ -32962,6 +33348,37 @@ var SqliteStore = class {
       for (const id of ids) stmt.run(id);
     });
   }
+  upsertUsedPurchase(u) {
+    this.conn.prepare(
+      `INSERT INTO used_purchases (
+           id, purchase_date, seller_name, brand, model, imei_or_serial,
+           payment_method, created_at, updated_at, payload_json
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           purchase_date = excluded.purchase_date,
+           seller_name = excluded.seller_name,
+           brand = excluded.brand,
+           model = excluded.model,
+           imei_or_serial = excluded.imei_or_serial,
+           payment_method = excluded.payment_method,
+           updated_at = excluded.updated_at,
+           payload_json = excluded.payload_json`
+    ).run(
+      u.id,
+      u.purchaseDate || "",
+      `${u.sellerLastName || ""} ${u.sellerFirstName || ""}`.trim(),
+      u.brand || "",
+      u.model || "",
+      u.imeiOrSerial || "",
+      u.paymentMethod || "contanti",
+      u.createdAt || (/* @__PURE__ */ new Date()).toISOString(),
+      u.updatedAt || (/* @__PURE__ */ new Date()).toISOString(),
+      JSON.stringify(u)
+    );
+  }
+  deleteUsedPurchase(id) {
+    this.conn.prepare("DELETE FROM used_purchases WHERE id = ?").run(id);
+  }
   saveSettings(settings) {
     this.setMeta("settings_json", JSON.stringify(settings));
   }
@@ -33035,6 +33452,124 @@ var SqliteStore = class {
       ok,
       messages: messages.length > 0 ? messages : ["ok"]
     };
+  }
+  mapLicenseRow(row) {
+    let boundInstallations = [];
+    if (typeof row.bound_installations_json === "string") {
+      try {
+        const parsed = JSON.parse(row.bound_installations_json);
+        if (Array.isArray(parsed)) {
+          boundInstallations = parsed.filter(
+            (item) => Boolean(item) && typeof item === "object" && typeof item.installationId === "string"
+          ).map((item) => ({
+            installationId: String(item.installationId),
+            label: typeof item.label === "string" && item.label.trim() ? item.label.trim() : void 0,
+            activatedAt: typeof item.activatedAt === "string" ? item.activatedAt : (/* @__PURE__ */ new Date()).toISOString(),
+            lastSeenAt: typeof item.lastSeenAt === "string" ? item.lastSeenAt : (/* @__PURE__ */ new Date()).toISOString()
+          }));
+        }
+      } catch {
+        boundInstallations = [];
+      }
+    }
+    return {
+      id: String(row.id || ""),
+      serialKey: String(row.serial_key || ""),
+      customerName: String(row.customer_name || ""),
+      customerCompany: typeof row.customer_company === "string" && row.customer_company.trim() ? row.customer_company : void 0,
+      customerEmail: typeof row.customer_email === "string" && row.customer_email.trim() ? row.customer_email : void 0,
+      customerPhone: typeof row.customer_phone === "string" && row.customer_phone.trim() ? row.customer_phone : void 0,
+      customerVat: typeof row.customer_vat === "string" && row.customer_vat.trim() ? row.customer_vat : void 0,
+      plan: normalizeLicensePlan(row.plan),
+      status: normalizeLicenseStatus(row.status),
+      maxActivations: Math.max(1, Math.min(1e3, Number(row.max_activations) || 1)),
+      boundInstallations,
+      issuedAt: String(row.issued_at || row.created_at || (/* @__PURE__ */ new Date()).toISOString()),
+      activatedAt: typeof row.activated_at === "string" && row.activated_at.trim() ? row.activated_at : void 0,
+      expiresAt: typeof row.expires_at === "string" && row.expires_at.trim() ? row.expires_at : void 0,
+      notes: typeof row.notes === "string" && row.notes.trim() ? row.notes : void 0,
+      createdBy: typeof row.created_by === "string" && row.created_by.trim() ? row.created_by : void 0,
+      createdAt: String(row.created_at || (/* @__PURE__ */ new Date()).toISOString()),
+      updatedAt: String(row.updated_at || (/* @__PURE__ */ new Date()).toISOString())
+    };
+  }
+  listLicenses() {
+    const rows = this.conn.prepare("SELECT * FROM licenses ORDER BY created_at DESC").all();
+    return rows.map((row) => this.mapLicenseRow(row));
+  }
+  findLicenseById(id) {
+    const row = this.conn.prepare("SELECT * FROM licenses WHERE id = ?").get(id);
+    return row ? this.mapLicenseRow(row) : null;
+  }
+  findLicenseBySerial(serialKey) {
+    const row = this.conn.prepare("SELECT * FROM licenses WHERE serial_key = ?").get(serialKey);
+    return row ? this.mapLicenseRow(row) : null;
+  }
+  upsertLicense(record) {
+    this.conn.prepare(
+      `INSERT INTO licenses (
+           id, serial_key, customer_name, customer_company, customer_email,
+           customer_phone, customer_vat, plan, status, max_activations,
+           bound_installations_json, issued_at, activated_at, expires_at,
+           notes, created_by, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           serial_key = excluded.serial_key,
+           customer_name = excluded.customer_name,
+           customer_company = excluded.customer_company,
+           customer_email = excluded.customer_email,
+           customer_phone = excluded.customer_phone,
+           customer_vat = excluded.customer_vat,
+           plan = excluded.plan,
+           status = excluded.status,
+           max_activations = excluded.max_activations,
+           bound_installations_json = excluded.bound_installations_json,
+           issued_at = excluded.issued_at,
+           activated_at = excluded.activated_at,
+           expires_at = excluded.expires_at,
+           notes = excluded.notes,
+           created_by = excluded.created_by,
+           updated_at = excluded.updated_at`
+    ).run(
+      record.id,
+      record.serialKey,
+      record.customerName,
+      record.customerCompany ?? null,
+      record.customerEmail ?? null,
+      record.customerPhone ?? null,
+      record.customerVat ?? null,
+      record.plan,
+      record.status,
+      record.maxActivations,
+      JSON.stringify(record.boundInstallations ?? []),
+      record.issuedAt,
+      record.activatedAt ?? null,
+      record.expiresAt ?? null,
+      record.notes ?? null,
+      record.createdBy ?? null,
+      record.createdAt,
+      record.updatedAt
+    );
+    return record;
+  }
+  deleteLicense(id) {
+    const info = this.conn.prepare("DELETE FROM licenses WHERE id = ?").run(id);
+    return Number(info?.changes || 0) > 0;
+  }
+  getLicenseSuperuserHash() {
+    return (this.getMeta("license_superuser_password_hash") || "").trim();
+  }
+  setLicenseSuperuserHash(hash) {
+    this.setMeta("license_superuser_password_hash", hash.trim());
+  }
+  getLicenseGateSuspended() {
+    const raw = (this.getMeta("license_gate_suspended") || "").trim();
+    if (raw === "1") return true;
+    if (raw === "0") return false;
+    return null;
+  }
+  setLicenseGateSuspended(suspended) {
+    this.setMeta("license_gate_suspended", suspended ? "1" : "0");
   }
   close() {
     try {
@@ -33125,6 +33660,19 @@ var BACKUP_SQLITE_SCHEMA_SQL = `
     date TEXT NOT NULL,
     status TEXT NOT NULL,
     customer_name TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS used_purchases (
+    id TEXT PRIMARY KEY,
+    purchase_date TEXT NOT NULL,
+    seller_name TEXT,
+    brand TEXT,
+    model TEXT,
+    imei_or_serial TEXT,
+    payment_method TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     payload_json TEXT NOT NULL
@@ -33291,6 +33839,26 @@ function exportSqliteBackupFile(backupFilePath, state, mediaBlobs, meta) {
           JSON.stringify(r)
         );
       }
+      const insertUsedPurchase = conn.prepare(
+        `INSERT INTO used_purchases (
+           id, purchase_date, seller_name, brand, model, imei_or_serial,
+           payment_method, created_at, updated_at, payload_json
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const u of state.usedPurchases || []) {
+        insertUsedPurchase.run(
+          u.id,
+          u.purchaseDate || "",
+          `${u.sellerLastName || ""} ${u.sellerFirstName || ""}`.trim(),
+          u.brand || "",
+          u.model || "",
+          u.imeiOrSerial || "",
+          u.paymentMethod || "contanti",
+          u.createdAt || meta.createdAt,
+          u.updatedAt || meta.createdAt,
+          JSON.stringify(u)
+        );
+      }
       const insertBlob = conn.prepare(
         `INSERT INTO media_blobs (filename, mime_type, content) VALUES (?, ?, ?)`
       );
@@ -33413,6 +33981,9 @@ function readSqliteBackupFile(sqliteFilePath, options) {
       "SELECT payload_json FROM appointments ORDER BY created_at DESC"
     );
     const reminders = tables.has("reminders") ? parseJsonRows("SELECT payload_json FROM reminders ORDER BY created_at DESC") : [];
+    const usedPurchases = tables.has("used_purchases") ? parseJsonRows(
+      "SELECT payload_json FROM used_purchases ORDER BY purchase_date DESC, created_at DESC"
+    ) : [];
     let ticketCountersByYear = {};
     const countersRaw = getMeta("ticket_counters_json");
     if (countersRaw) {
@@ -33467,6 +34038,7 @@ function readSqliteBackupFile(sqliteFilePath, options) {
         spares,
         appointments,
         reminders,
+        usedPurchases,
         settings,
         ticketCountersByYear
       },
@@ -33477,6 +34049,7 @@ function readSqliteBackupFile(sqliteFilePath, options) {
         spares: spares.length,
         appointments: appointments.length,
         reminders: reminders.length,
+        usedPurchases: usedPurchases.length,
         mediaFiles: mediaFilesCount
       }
     };
@@ -33501,7 +34074,14 @@ function readSqliteBackupFile(sqliteFilePath, options) {
 }
 
 // server/db.ts
-var DEFAULT_NAS_BASE = path5.resolve(process.cwd(), process.env.NAS_DB_DIR || "nas-data");
+var DEFAULT_STORAGE_DIR_NAME = "database";
+function resolveConfiguredNasBase() {
+  const rawEnv = (process.env.NAS_DB_DIR || "").trim();
+  const normalizedEnv = rawEnv.replace(/^\.[\\/]/, "").replace(/[\\/]+$/, "");
+  const effectiveDir = !rawEnv || normalizedEnv === "00161100" ? DEFAULT_STORAGE_DIR_NAME : rawEnv;
+  return path5.resolve(process.cwd(), effectiveDir);
+}
+var DEFAULT_NAS_BASE = resolveConfiguredNasBase();
 var SQLITE_DB_FILENAME = "gestionale.db";
 function resolveConfinedNasDir(subfolder) {
   fs6.mkdirSync(DEFAULT_NAS_BASE, { recursive: true });
@@ -33926,6 +34506,7 @@ function createSeedDatabase() {
     spares,
     appointments,
     reminders,
+    usedPurchases: [],
     settings: {
       shopName: "RiparaSoft",
       shopLogo: "",
@@ -33938,11 +34519,13 @@ function createSeedDatabase() {
       nasFolderLabel: "default",
       autoBackup: { ...DEFAULT_AUTO_BACKUP_SETTINGS },
       printSettings: normalizePrintSettings(DEFAULT_PRINT_SETTINGS),
+      usedValuationLinks: DEFAULT_USED_VALUATION_LINKS.map((link) => ({ ...link })),
       theme: DEFAULT_APP_THEME,
       deviceTypes: [...DEFAULT_DEVICE_TYPES],
       hiddenDeviceTypes: [],
       deviceBrands: [...DEFAULT_DEVICE_BRANDS],
       hiddenDeviceBrands: [],
+      deviceModels: [],
       quickFaults: [...DEFAULT_QUICK_FAULTS],
       hiddenQuickFaults: [],
       repairPartPresets: [...DEFAULT_REPAIR_PART_PRESETS],
@@ -33979,8 +34562,12 @@ var LocalNasDatabase = class {
       ...snapshot,
       operators: snapshot.operators.map((op) => this.media.externalizeOperator(op)),
       repairs: snapshot.repairs.map((r) => this.media.externalizeRepair(r)),
+      usedPurchases: Array.isArray(snapshot.usedPurchases) ? snapshot.usedPurchases.map((u) => this.media.externalizeUsedPurchase(u)) : [],
       settings: this.media.externalizeSettings(snapshot.settings)
     };
+  }
+  externalizeMediaDataUrl(dataUrl) {
+    return this.media.externalizeDataUrl(dataUrl);
   }
   loadOrInitialize() {
     if (this.sqlite.isInitialized()) {
@@ -34047,6 +34634,7 @@ var LocalNasDatabase = class {
   normalizeStoredDatabase(parsed, preservedOperators) {
     const normalizedTypes = normalizeDeviceTypes(parsed.settings?.deviceTypes);
     const normalizedBrands = normalizeDeviceBrands(parsed.settings?.deviceBrands);
+    const normalizedModels = normalizeDeviceModels(parsed.settings?.deviceModels);
     const normalizedFaults = normalizeQuickFaults(parsed.settings?.quickFaults);
     const normalizedRepairParts = normalizeRepairPartPresets(parsed.settings?.repairPartPresets);
     const normalizedSpareCategories = normalizeSpareCategories(
@@ -34165,6 +34753,7 @@ var LocalNasDatabase = class {
       spares: normalizedSpares,
       appointments: Array.isArray(parsed.appointments) ? parsed.appointments : seedDefaults.appointments,
       reminders: Array.isArray(parsed.reminders) ? partitionExpiredCompletedReminders(parsed.reminders).active : [],
+      usedPurchases: Array.isArray(parsed.usedPurchases) ? backfillUsedPurchaseProgressiveNumbers(parsed.usedPurchases) : [],
       settings: {
         ...seedDefaults.settings,
         ...parsed.settings,
@@ -34175,6 +34764,7 @@ var LocalNasDatabase = class {
         quoteColumns: normalizeQuoteColumns(parsed.settings?.quoteColumns),
         customerFields: normalizeCustomerFields(parsed.settings?.customerFields),
         shopLogo: sanitizeShopLogoDataUrl(parsed.settings?.shopLogo),
+        shopStamp: sanitizeShopLogoDataUrl(parsed.settings?.shopStamp),
         shopOpeningHours: typeof parsed.settings?.shopOpeningHours === "string" ? parsed.settings.shopOpeningHours : DEFAULT_SHOP_OPENING_HOURS,
         theme: normalizeAppTheme(parsed.settings?.theme),
         deviceTypes: normalizedTypes,
@@ -34187,6 +34777,7 @@ var LocalNasDatabase = class {
           parsed.settings?.hiddenDeviceBrands,
           normalizedBrands
         ),
+        deviceModels: normalizedModels,
         quickFaults: normalizedFaults,
         hiddenQuickFaults: normalizeHiddenQuickFaults(
           parsed.settings?.hiddenQuickFaults,
@@ -34210,7 +34801,8 @@ var LocalNasDatabase = class {
         receiptConditions: normalizeReceiptConditions(parsed.settings?.receiptConditions),
         whatsappTemplates: normalizeWhatsAppTemplates(parsed.settings?.whatsappTemplates),
         autoBackup: normalizeAutoBackupSettings(parsed.settings?.autoBackup),
-        printSettings: normalizePrintSettings(parsed.settings?.printSettings)
+        printSettings: normalizePrintSettings(parsed.settings?.printSettings),
+        usedValuationLinks: normalizeUsedValuationLinks(parsed.settings?.usedValuationLinks)
       },
       ticketCountersByYear: parsed.ticketCountersByYear && typeof parsed.ticketCountersByYear === "object" ? { ...parsed.ticketCountersByYear } : {}
     };
@@ -34287,7 +34879,7 @@ var LocalNasDatabase = class {
     };
   }
   listAvailableBackupFolders() {
-    const found = /* @__PURE__ */ new Set(["backups"]);
+    const found = /* @__PURE__ */ new Set([DEFAULT_AUTO_BACKUP_SETTINGS.destinationFolder]);
     const configured = sanitizeBackupFolderPath(this.data.settings.autoBackup?.destinationFolder);
     found.add(configured);
     try {
@@ -34538,6 +35130,7 @@ var LocalNasDatabase = class {
         spares: structuredClone(parsed.database.spares),
         appointments: structuredClone(parsed.database.appointments),
         reminders: Array.isArray(parsed.database.reminders) ? structuredClone(parsed.database.reminders) : [],
+        usedPurchases: Array.isArray(parsed.database.usedPurchases) ? structuredClone(parsed.database.usedPurchases) : [],
         settings: {
           ...structuredClone(parsed.database.settings),
           nasFolderLabel: currentNasLabel,
@@ -34564,6 +35157,7 @@ var LocalNasDatabase = class {
         spares: this.data.spares.length,
         appointments: this.data.appointments.length,
         reminders: this.data.reminders.length,
+        usedPurchases: this.data.usedPurchases.length,
         mediaFiles: this.media.getStats().fileCount
       },
       backupInfo: this.getBackupInfo()
@@ -35045,6 +35639,33 @@ var LocalNasDatabase = class {
     this.sqlite.deleteRemindersByIds(expiredIds);
     return expiredIds;
   }
+  // Used device purchases (Acquisto usato)
+  async upsertUsedPurchase(purchase) {
+    const externalized = this.media.externalizeUsedPurchase(purchase);
+    const idx = this.data.usedPurchases.findIndex((u) => u.id === externalized.id);
+    const prev = idx >= 0 ? this.data.usedPurchases[idx] : void 0;
+    if (idx >= 0) {
+      this.data.usedPurchases[idx] = externalized;
+    } else {
+      this.data.usedPurchases.unshift(externalized);
+    }
+    this.sqlite.upsertUsedPurchase(externalized);
+    if (prev && (prev.sellerSignature !== externalized.sellerSignature || (prev.documentAttachments?.length ?? 0) !== (externalized.documentAttachments?.length ?? 0))) {
+      this.media.pruneOrphanFiles(this.data);
+    }
+    return externalized;
+  }
+  async deleteUsedPurchase(id) {
+    const prev = this.data.usedPurchases.length;
+    const removed = this.data.usedPurchases.find((u) => u.id === id);
+    this.data.usedPurchases = this.data.usedPurchases.filter((u) => u.id !== id);
+    if (this.data.usedPurchases.length === prev) return false;
+    this.sqlite.deleteUsedPurchase(id);
+    if (removed && (removed.sellerSignature || (removed.documentAttachments?.length ?? 0) > 0)) {
+      this.media.pruneOrphanFiles(this.data);
+    }
+    return true;
+  }
   // Settings
   async updateSettings(next) {
     const existingBackup = normalizeAutoBackupSettings(this.data.settings.autoBackup);
@@ -35068,13 +35689,17 @@ var LocalNasDatabase = class {
       autoBackup: normalizedBackup,
       printSettings: normalizePrintSettings(
         next.printSettings !== void 0 ? next.printSettings : this.data.settings.printSettings
+      ),
+      usedValuationLinks: normalizeUsedValuationLinks(
+        next.usedValuationLinks !== void 0 ? next.usedValuationLinks : this.data.settings.usedValuationLinks
       )
     });
     const prevLogo = this.data.settings.shopLogo;
+    const prevStamp = this.data.settings.shopStamp;
     const prevTechSig = this.data.settings.technicianSignature;
     this.data.settings = normalized;
     this.sqlite.saveSettings(normalized);
-    if (prevLogo && prevLogo !== normalized.shopLogo || prevTechSig && prevTechSig !== normalized.technicianSignature) {
+    if (prevLogo && prevLogo !== normalized.shopLogo || prevStamp && prevStamp !== normalized.shopStamp || prevTechSig && prevTechSig !== normalized.technicianSignature) {
       this.media.pruneOrphanFiles(this.data);
     }
     return normalized;
@@ -35103,6 +35728,7 @@ var LocalNasDatabase = class {
     const spares = this.data.spares.length;
     const appointments = this.data.appointments.length;
     const reminders = this.data.reminders.length;
+    const usedPurchases = this.data.usedPurchases.length;
     const operators = this.data.operators.length;
     const lastMaintenanceAt = this.sqlite.getMeta("last_maintenance_at") ?? void 0;
     return {
@@ -35118,8 +35744,9 @@ var LocalNasDatabase = class {
         spares,
         appointments,
         reminders,
+        usedPurchases,
         operators,
-        total: repairs + customers + spares + appointments + reminders + operators
+        total: repairs + customers + spares + appointments + reminders + usedPurchases + operators
       },
       tempSessionsCount: Math.max(0, Math.floor(tempSessionsCount)),
       lastMaintenanceAt,
@@ -35146,6 +35773,46 @@ var LocalNasDatabase = class {
       missingMediaCount: mediaHealth.missingReferences,
       checkedAt
     };
+  }
+  // Software Licenses & Serial Keys
+  getOrCreateInstallationId() {
+    return this.sqlite.getOrCreateInstallationId();
+  }
+  getOrCreateLicenseSigningSecret() {
+    return this.sqlite.getOrCreateLicenseSigningSecret();
+  }
+  getActiveLicenseSerial() {
+    return this.sqlite.getActiveLicenseSerial();
+  }
+  setActiveLicenseSerial(serial) {
+    this.sqlite.setActiveLicenseSerial(serial);
+  }
+  listLicenses() {
+    return this.sqlite.listLicenses();
+  }
+  findLicenseById(id) {
+    return this.sqlite.findLicenseById(id);
+  }
+  findLicenseBySerial(serialKey) {
+    return this.sqlite.findLicenseBySerial(serialKey);
+  }
+  upsertLicense(record) {
+    return this.sqlite.upsertLicense(record);
+  }
+  deleteLicense(id) {
+    return this.sqlite.deleteLicense(id);
+  }
+  getLicenseSuperuserHash() {
+    return this.sqlite.getLicenseSuperuserHash();
+  }
+  setLicenseSuperuserHash(hash) {
+    this.sqlite.setLicenseSuperuserHash(hash);
+  }
+  getLicenseGateSuspended() {
+    return this.sqlite.getLicenseGateSuspended();
+  }
+  setLicenseGateSuspended(suspended) {
+    this.sqlite.setLicenseGateSuspended(suspended);
   }
 };
 function hashPassword(password) {
@@ -35413,8 +36080,611 @@ function verifyAdminPassword(password) {
   return false;
 }
 
-// server/ws.ts
+// server/licenseService.ts
 import crypto7 from "node:crypto";
+import os4 from "node:os";
+var LICENSE_RATE_WINDOW_MS = 10 * 60 * 1e3;
+var LICENSE_MAX_ATTEMPTS_PER_WINDOW = 15;
+var MAX_RATE_ENTRIES = 5e3;
+var licenseAttempts = /* @__PURE__ */ new Map();
+var REMOTE_VERIFY_CACHE_TTL_MS = 6e4;
+var remoteVerifyCache = null;
+function getLicenseSigningSecret() {
+  const fromEnv = (process.env.LICENSE_SIGNING_SECRET || "").trim();
+  if (fromEnv.length >= 16) return fromEnv;
+  return db.getOrCreateLicenseSigningSecret();
+}
+var LICENSE_SUPERUSER_OPERATOR_ID = "op_license_superuser";
+function getLicenseSuperuserUsername() {
+  const fromEnv = (process.env.LICENSE_SUPERUSER_USERNAME || "superuser").trim().toLowerCase();
+  return fromEnv || "superuser";
+}
+function getEnvLicenseSuperuserPassword() {
+  return (process.env.LICENSE_SUPERUSER_PASSWORD || "").trim();
+}
+function isLicenseSuperuserEnvLocked() {
+  return getEnvLicenseSuperuserPassword().length > 0;
+}
+function isLicenseSuperuserConfigured() {
+  return isLicenseSuperuserEnvLocked() || db.getLicenseSuperuserHash().length > 0;
+}
+function isLicenseGateSuspended() {
+  const rawEnv = (process.env.LICENSE_GATE_SUSPENDED || "").trim().toLowerCase();
+  if (rawEnv === "false" || rawEnv === "0" || rawEnv === "no") return false;
+  if (rawEnv === "true" || rawEnv === "1" || rawEnv === "yes") return true;
+  const stored = db.getLicenseGateSuspended();
+  if (stored !== null) return stored;
+  return true;
+}
+function setLicenseGateSuspended(suspended) {
+  const rawEnv = (process.env.LICENSE_GATE_SUSPENDED || "").trim();
+  if (rawEnv.length > 0) {
+    throw new Error(
+      "Lo stato del blocco seriale \xE8 gestito tramite variabile ambiente LICENSE_GATE_SUSPENDED sul server."
+    );
+  }
+  db.setLicenseGateSuspended(suspended);
+  invalidateRemoteLicenseCache();
+}
+function timingSafeTextEqual(a, b) {
+  const ha = crypto7.createHash("sha256").update(a, "utf8").digest();
+  const hb = crypto7.createHash("sha256").update(b, "utf8").digest();
+  return crypto7.timingSafeEqual(ha, hb);
+}
+function resolveRemoteLicenseServerUrl() {
+  const raw = (process.env.LICENSE_SERVER_URL || "").trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    const host = parsed.hostname.toLowerCase();
+    if (host === "169.254.169.254" || host === "metadata.google.internal") return null;
+    if (process.env.NODE_ENV === "production" && (host === "localhost" || host === "127.0.0.1" || host === "::1" || host.startsWith("10.") || host.startsWith("192.168.") || /^172\.(1[6-9]|2\d|3[0-1])\./.test(host))) {
+      return null;
+    }
+    return parsed.origin + parsed.pathname.replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+function isLicenseRateLimited(ipKey) {
+  const now = Date.now();
+  const entry = licenseAttempts.get(ipKey);
+  if (!entry) return false;
+  if (now - entry.firstAt > LICENSE_RATE_WINDOW_MS) {
+    licenseAttempts.delete(ipKey);
+    return false;
+  }
+  return entry.count >= LICENSE_MAX_ATTEMPTS_PER_WINDOW;
+}
+function recordLicenseAttemptFailure(ipKey) {
+  const now = Date.now();
+  const existing = licenseAttempts.get(ipKey);
+  if (!existing || now - existing.firstAt > LICENSE_RATE_WINDOW_MS) {
+    if (!licenseAttempts.has(ipKey) && licenseAttempts.size >= MAX_RATE_ENTRIES) {
+      for (const [k, v] of licenseAttempts.entries()) {
+        if (now - v.firstAt > LICENSE_RATE_WINDOW_MS) {
+          licenseAttempts.delete(k);
+        }
+      }
+      while (licenseAttempts.size >= MAX_RATE_ENTRIES) {
+        const oldest = licenseAttempts.keys().next().value;
+        if (oldest === void 0) break;
+        licenseAttempts.delete(oldest);
+      }
+    }
+    licenseAttempts.set(ipKey, { count: 1, firstAt: now });
+  } else {
+    existing.count += 1;
+  }
+}
+function clearLicenseAttemptFailures(ipKey) {
+  licenseAttempts.delete(ipKey);
+}
+function encodeHmacTag4(payload, secret) {
+  const digest = crypto7.createHmac("sha256", secret).update(payload).digest();
+  let tag = "";
+  for (let i = 0; i < 4; i += 1) {
+    tag += LICENSE_SERIAL_ALPHABET[digest[i] % LICENSE_SERIAL_ALPHABET.length];
+  }
+  return tag;
+}
+function generateSignedSerialKey(secretOverride) {
+  const secret = secretOverride || getLicenseSigningSecret();
+  const randomBytes = crypto7.randomBytes(12);
+  let body = "";
+  for (let i = 0; i < 12; i += 1) {
+    body += LICENSE_SERIAL_ALPHABET[randomBytes[i] % LICENSE_SERIAL_ALPHABET.length];
+  }
+  const base = `${LICENSE_SERIAL_PREFIX}-${body.slice(0, 4)}-${body.slice(4, 8)}-${body.slice(8, 12)}`;
+  const tag = encodeHmacTag4(base, secret);
+  return `${base}-${tag}`;
+}
+function toActiveSummary(record, todayIso) {
+  return {
+    serialKey: record.serialKey,
+    customerName: record.customerName,
+    customerCompany: record.customerCompany,
+    plan: record.plan,
+    status: computeEffectiveLicenseStatus(record, todayIso),
+    expiresAt: record.expiresAt,
+    activatedAt: record.activatedAt,
+    maxActivations: record.maxActivations,
+    activeInstallations: record.boundInstallations.length
+  };
+}
+function evaluateLicenseRecordForInstallation(record, installationId, options) {
+  const todayIso = options?.todayIso || getItalianDateInputValue(/* @__PURE__ */ new Date());
+  const nowIso = options?.nowIso || (/* @__PURE__ */ new Date()).toISOString();
+  if (!record) {
+    return {
+      valid: false,
+      reason: "not_found",
+      message: "Codice seriale non riconosciuto. Verifica di averlo digitato correttamente."
+    };
+  }
+  const effectiveStatus = computeEffectiveLicenseStatus(record, todayIso);
+  if (effectiveStatus === "revocato") {
+    return {
+      valid: false,
+      reason: "revoked",
+      message: "Questo codice seriale \xE8 stato revocato. Contatta il fornitore per una nuova licenza.",
+      summary: toActiveSummary(record, todayIso)
+    };
+  }
+  if (effectiveStatus === "sospeso") {
+    return {
+      valid: false,
+      reason: "suspended",
+      message: "La licenza associata a questo seriale \xE8 momentaneamente sospesa.",
+      summary: toActiveSummary(record, todayIso)
+    };
+  }
+  if (effectiveStatus === "scaduto") {
+    const expItalian = record.expiresAt ? record.expiresAt.split("-").reverse().join("/") : "";
+    return {
+      valid: false,
+      reason: "expired",
+      message: expItalian ? `La licenza \xE8 scaduta il ${expItalian}. Rinnova il seriale per continuare ad accedere.` : "La licenza \xE8 scaduta. Rinnova il seriale per continuare ad accedere.",
+      summary: toActiveSummary(record, todayIso)
+    };
+  }
+  const existingBindingIdx = record.boundInstallations.findIndex(
+    (b) => b.installationId === installationId
+  );
+  if (existingBindingIdx === -1 && record.boundInstallations.length >= record.maxActivations) {
+    return {
+      valid: false,
+      reason: "limit_reached",
+      message: `Limite massimo di postazioni raggiunto (${record.boundInstallations.length}/${record.maxActivations}) per questo seriale. Sgancia una postazione esistente o richiedi un upgrade.`,
+      summary: toActiveSummary(record, todayIso)
+    };
+  }
+  if (options?.bindIfAllowed) {
+    const nextBindings = [...record.boundInstallations];
+    const cleanLabel = (options.label || os4.hostname() || "Postazione").trim().slice(0, 80);
+    if (existingBindingIdx >= 0) {
+      nextBindings[existingBindingIdx] = {
+        ...nextBindings[existingBindingIdx],
+        label: nextBindings[existingBindingIdx].label || cleanLabel,
+        lastSeenAt: nowIso
+      };
+    } else {
+      nextBindings.push({
+        installationId,
+        label: cleanLabel,
+        activatedAt: nowIso,
+        lastSeenAt: nowIso
+      });
+    }
+    const updatedRecord = {
+      ...record,
+      boundInstallations: nextBindings,
+      activatedAt: record.activatedAt || nowIso,
+      updatedAt: nowIso
+    };
+    return {
+      valid: true,
+      updatedRecord,
+      summary: toActiveSummary(updatedRecord, todayIso)
+    };
+  }
+  return {
+    valid: true,
+    summary: toActiveSummary(record, todayIso)
+  };
+}
+function invalidateRemoteLicenseCache() {
+  remoteVerifyCache = null;
+}
+async function getLocalLicenseGateStatus(options) {
+  const installationId = db.getOrCreateInstallationId();
+  const activeSerial = db.getActiveLicenseSerial();
+  const remoteServerUrl = resolveRemoteLicenseServerUrl();
+  const superuserConfigured = isLicenseSuperuserConfigured();
+  const gateSuspended = isLicenseGateSuspended();
+  const checkedAt = (/* @__PURE__ */ new Date()).toISOString();
+  const baseMeta = {
+    installationId,
+    gateSuspended,
+    hasActiveSerial: Boolean(activeSerial),
+    activeSerialMasked: activeSerial ? maskSerialKey(activeSerial) : void 0,
+    remoteServerConfigured: Boolean(remoteServerUrl),
+    superuserConfigured,
+    checkedAt
+  };
+  if (!activeSerial) {
+    if (gateSuspended) {
+      return {
+        ...baseMeta,
+        valid: true,
+        message: "Verifica seriale temporaneamente sospesa (modalit\xE0 progettazione).",
+        license: null
+      };
+    }
+    return {
+      ...baseMeta,
+      valid: false,
+      reason: "missing",
+      message: "Inserisci un codice seriale valido per attivare e accedere al gestionale.",
+      license: null
+    };
+  }
+  if (remoteServerUrl) {
+    const nowMs = Date.now();
+    if (!options?.forceRemoteRefresh && remoteVerifyCache && remoteVerifyCache.serialKey === activeSerial && remoteVerifyCache.installationId === installationId && nowMs < remoteVerifyCache.expiresAtMs) {
+      const cached = { ...remoteVerifyCache.status, gateSuspended, checkedAt };
+      if (gateSuspended && !cached.valid) {
+        return {
+          ...cached,
+          valid: true,
+          message: "Verifica seriale temporaneamente sospesa (modalit\xE0 progettazione)."
+        };
+      }
+      return cached;
+    }
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8e3);
+      try {
+        const resp = await fetch(`${remoteServerUrl}/api/licenses/verify`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            serialKey: activeSerial,
+            installationId,
+            label: os4.hostname() || "Postazione"
+          }),
+          signal: controller.signal
+        });
+        const payload = await resp.json();
+        const rawValid = Boolean(resp.ok && payload.valid);
+        const status = {
+          ...baseMeta,
+          valid: rawValid || gateSuspended,
+          reason: rawValid ? void 0 : payload.reason,
+          message: !rawValid && gateSuspended ? "Verifica seriale temporaneamente sospesa (modalit\xE0 progettazione)." : payload.message,
+          license: payload.license ?? null
+        };
+        remoteVerifyCache = {
+          serialKey: activeSerial,
+          installationId,
+          status: { ...status, valid: rawValid },
+          expiresAtMs: nowMs + REMOTE_VERIFY_CACHE_TTL_MS
+        };
+        return status;
+      } finally {
+        clearTimeout(timeout);
+      }
+    } catch {
+      return {
+        ...baseMeta,
+        valid: gateSuspended,
+        reason: gateSuspended ? void 0 : "remote_error",
+        message: gateSuspended ? "Verifica seriale temporaneamente sospesa (modalit\xE0 progettazione)." : "Impossibile verificare la licenza con il server centrale. Controlla la connessione.",
+        license: null
+      };
+    }
+  }
+  const record = db.findLicenseBySerial(activeSerial);
+  const evaluation = evaluateLicenseRecordForInstallation(record, installationId, {
+    bindIfAllowed: false
+  });
+  if (!evaluation.valid && gateSuspended) {
+    return {
+      ...baseMeta,
+      valid: true,
+      reason: evaluation.reason,
+      message: "Verifica seriale temporaneamente sospesa (modalit\xE0 progettazione).",
+      license: evaluation.summary ?? null
+    };
+  }
+  return {
+    ...baseMeta,
+    valid: evaluation.valid,
+    reason: evaluation.reason,
+    message: evaluation.message,
+    license: evaluation.summary ?? null
+  };
+}
+async function activateLicenseOnThisInstallation(rawSerialKey, label) {
+  const normalized = normalizeSerialKey(rawSerialKey);
+  const installationId = db.getOrCreateInstallationId();
+  const remoteServerUrl = resolveRemoteLicenseServerUrl();
+  const superuserConfigured = isLicenseSuperuserConfigured();
+  const checkedAt = (/* @__PURE__ */ new Date()).toISOString();
+  if (!isValidSerialFormat(normalized)) {
+    return {
+      valid: false,
+      reason: "invalid_format",
+      message: "Formato seriale non valido. Usa il formato RSFT-XXXX-XXXX-XXXX-XXXX.",
+      installationId,
+      hasActiveSerial: Boolean(db.getActiveLicenseSerial()),
+      activeSerialMasked: db.getActiveLicenseSerial() ? maskSerialKey(db.getActiveLicenseSerial()) : void 0,
+      license: null,
+      remoteServerConfigured: Boolean(remoteServerUrl),
+      superuserConfigured,
+      checkedAt
+    };
+  }
+  if (remoteServerUrl) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8e3);
+      try {
+        const resp = await fetch(`${remoteServerUrl}/api/licenses/activate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            serialKey: normalized,
+            installationId,
+            label: (label || os4.hostname() || "Postazione").trim().slice(0, 80)
+          }),
+          signal: controller.signal
+        });
+        const payload = await resp.json();
+        if (resp.ok && payload.valid) {
+          db.setActiveLicenseSerial(normalized);
+          invalidateRemoteLicenseCache();
+        }
+        return {
+          valid: Boolean(resp.ok && payload.valid),
+          reason: payload.reason,
+          message: payload.message,
+          installationId,
+          hasActiveSerial: Boolean(db.getActiveLicenseSerial()),
+          activeSerialMasked: db.getActiveLicenseSerial() ? maskSerialKey(db.getActiveLicenseSerial()) : void 0,
+          license: payload.license ?? null,
+          remoteServerConfigured: true,
+          superuserConfigured,
+          checkedAt
+        };
+      } finally {
+        clearTimeout(timeout);
+      }
+    } catch {
+      return {
+        valid: false,
+        reason: "remote_error",
+        message: "Impossibile contattare il server centrale licenze per l\u2019attivazione.",
+        installationId,
+        hasActiveSerial: Boolean(db.getActiveLicenseSerial()),
+        activeSerialMasked: db.getActiveLicenseSerial() ? maskSerialKey(db.getActiveLicenseSerial()) : void 0,
+        license: null,
+        remoteServerConfigured: true,
+        superuserConfigured,
+        checkedAt
+      };
+    }
+  }
+  const record = db.findLicenseBySerial(normalized);
+  const evaluation = evaluateLicenseRecordForInstallation(record, installationId, {
+    bindIfAllowed: true,
+    label
+  });
+  if (evaluation.valid && evaluation.updatedRecord) {
+    db.upsertLicense(evaluation.updatedRecord);
+    db.setActiveLicenseSerial(normalized);
+  }
+  return {
+    valid: evaluation.valid,
+    reason: evaluation.reason,
+    message: evaluation.message,
+    installationId,
+    hasActiveSerial: Boolean(db.getActiveLicenseSerial()),
+    activeSerialMasked: db.getActiveLicenseSerial() ? maskSerialKey(db.getActiveLicenseSerial()) : void 0,
+    license: evaluation.summary ?? null,
+    remoteServerConfigured: false,
+    superuserConfigured,
+    checkedAt
+  };
+}
+function createNewLicenseRecord(input) {
+  const customerName = sanitizeSafeDatabaseText(input.customerName || "", {
+    multiline: false,
+    strictTicketMode: false
+  }).trim().slice(0, 140);
+  if (customerName.length < 2) {
+    throw new Error("Inserisci il nome o la ragione sociale dell\u2019utente intestatario.");
+  }
+  let serialKey = "";
+  if (typeof input.customSerialKey === "string" && input.customSerialKey.trim()) {
+    const candidate = normalizeSerialKey(input.customSerialKey);
+    if (!isValidSerialFormat(candidate)) {
+      throw new Error("Formato seriale personalizzato non valido (usa RSFT-XXXX-XXXX-XXXX-XXXX).");
+    }
+    serialKey = candidate;
+  } else {
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const candidate = generateSignedSerialKey();
+      if (!db.findLicenseBySerial(candidate)) {
+        serialKey = candidate;
+        break;
+      }
+    }
+    if (!serialKey) {
+      throw new Error("Impossibile generare un seriale univoco. Riprova.");
+    }
+  }
+  if (db.findLicenseBySerial(serialKey)) {
+    throw new Error("Questo codice seriale \xE8 gi\xE0 presente nel registro licenze.");
+  }
+  const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+  const cleanExpiry = input.expiresAt ? sanitizeIsoDateInput(input.expiresAt) : "";
+  const maxActivations = Math.max(
+    1,
+    Math.min(100, Math.round(Number(input.maxActivations) || 1))
+  );
+  const record = {
+    id: `lic_${crypto7.randomBytes(8).toString("hex")}`,
+    serialKey,
+    customerName,
+    customerCompany: sanitizeSafeDatabaseText(input.customerCompany || "", { multiline: false }).trim().slice(0, 140) || void 0,
+    customerEmail: sanitizeSafeDatabaseText(input.customerEmail || "", { multiline: false }).trim().slice(0, 160) || void 0,
+    customerPhone: sanitizeSafeDatabaseText(input.customerPhone || "", { multiline: false }).trim().slice(0, 60) || void 0,
+    customerVat: sanitizeSafeDatabaseText(input.customerVat || "", { multiline: false }).trim().slice(0, 40) || void 0,
+    plan: normalizeLicensePlan(input.plan),
+    status: normalizeLicenseStatus(input.status),
+    maxActivations,
+    boundInstallations: [],
+    issuedAt: nowIso,
+    expiresAt: cleanExpiry || void 0,
+    notes: sanitizeSafeDatabaseText(input.notes || "", { multiline: true }).trim().slice(0, 1e3) || void 0,
+    createdBy: (input.createdBy || "Amministratore").trim().slice(0, 100),
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+  return db.upsertLicense(record);
+}
+function updateExistingLicenseRecord(existing, patch) {
+  const customerName = patch.customerName !== void 0 ? sanitizeSafeDatabaseText(patch.customerName, { multiline: false }).trim().slice(0, 140) : existing.customerName;
+  if (customerName.length < 2) {
+    throw new Error("Inserisci il nome o la ragione sociale dell\u2019utente intestatario.");
+  }
+  const cleanExpiry = patch.expiresAt !== void 0 ? patch.expiresAt.trim() ? sanitizeIsoDateInput(patch.expiresAt) : void 0 : existing.expiresAt;
+  const updated = {
+    ...existing,
+    customerName,
+    customerCompany: patch.customerCompany !== void 0 ? sanitizeSafeDatabaseText(patch.customerCompany, { multiline: false }).trim().slice(0, 140) || void 0 : existing.customerCompany,
+    customerEmail: patch.customerEmail !== void 0 ? sanitizeSafeDatabaseText(patch.customerEmail, { multiline: false }).trim().slice(0, 160) || void 0 : existing.customerEmail,
+    customerPhone: patch.customerPhone !== void 0 ? sanitizeSafeDatabaseText(patch.customerPhone, { multiline: false }).trim().slice(0, 60) || void 0 : existing.customerPhone,
+    customerVat: patch.customerVat !== void 0 ? sanitizeSafeDatabaseText(patch.customerVat, { multiline: false }).trim().slice(0, 40) || void 0 : existing.customerVat,
+    plan: patch.plan !== void 0 ? normalizeLicensePlan(patch.plan) : existing.plan,
+    status: patch.status !== void 0 ? normalizeLicenseStatus(patch.status) : existing.status,
+    maxActivations: patch.maxActivations !== void 0 ? Math.max(1, Math.min(100, Math.round(Number(patch.maxActivations) || 1))) : existing.maxActivations,
+    expiresAt: cleanExpiry,
+    notes: patch.notes !== void 0 ? sanitizeSafeDatabaseText(patch.notes, { multiline: true }).trim().slice(0, 1e3) || void 0 : existing.notes,
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  return db.upsertLicense(updated);
+}
+function authenticateLicenseSuperuser(username, password) {
+  if (typeof username !== "string" || typeof password !== "string" || !password) {
+    return null;
+  }
+  const expectedUsername = getLicenseSuperuserUsername();
+  const providedUsername = username.trim().toLowerCase();
+  if (!timingSafeTextEqual(providedUsername, expectedUsername)) {
+    return null;
+  }
+  const envPassword = getEnvLicenseSuperuserPassword();
+  let matched = false;
+  if (envPassword.length > 0) {
+    matched = timingSafeTextEqual(password, envPassword);
+  } else {
+    const storedHash = db.getLicenseSuperuserHash();
+    if (storedHash.length > 0) {
+      matched = verifyPassword(password, storedHash);
+    }
+  }
+  if (!matched) return null;
+  const token = signSessionToken({
+    operatorId: LICENSE_SUPERUSER_OPERATOR_ID,
+    username: expectedUsername,
+    displayName: "Superuser Licenze",
+    role: "admin"
+  });
+  return {
+    token,
+    username: expectedUsername,
+    displayName: "Superuser Licenze",
+    envLocked: envPassword.length > 0
+  };
+}
+function setupInitialLicenseSuperuser(username, password) {
+  if (isLicenseSuperuserConfigured()) {
+    throw new Error("Account superuser gi\xE0 configurato.");
+  }
+  const expectedUsername = getLicenseSuperuserUsername();
+  const providedUsername = (username || "").trim().toLowerCase();
+  if (providedUsername !== expectedUsername) {
+    throw new Error(`Nome utente non valido. Usa "${expectedUsername}".`);
+  }
+  if (typeof password !== "string" || password.length < 8) {
+    throw new Error("La password superuser deve contenere almeno 8 caratteri.");
+  }
+  const hash = hashPassword(password);
+  db.setLicenseSuperuserHash(hash);
+  const token = signSessionToken({
+    operatorId: LICENSE_SUPERUSER_OPERATOR_ID,
+    username: expectedUsername,
+    displayName: "Superuser Licenze",
+    role: "admin"
+  });
+  return {
+    token,
+    username: expectedUsername,
+    displayName: "Superuser Licenze",
+    envLocked: false
+  };
+}
+function rotateLicenseSuperuserPassword(currentPassword, newPassword) {
+  if (isLicenseSuperuserEnvLocked()) {
+    throw new Error(
+      "La password superuser \xE8 gestita tramite variabile ambiente LICENSE_SUPERUSER_PASSWORD sul server."
+    );
+  }
+  const storedHash = db.getLicenseSuperuserHash();
+  if (!storedHash || !verifyPassword(currentPassword, storedHash)) {
+    throw new Error("Password attuale non corretta.");
+  }
+  if (typeof newPassword !== "string" || newPassword.length < 8) {
+    throw new Error("La nuova password deve contenere almeno 8 caratteri.");
+  }
+  db.setLicenseSuperuserHash(hashPassword(newPassword));
+}
+function requireLicenseManager(req, res, next) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    res.status(401).json({ error: "Autenticazione superuser richiesta." });
+    return;
+  }
+  const token = authHeader.slice("Bearer ".length).trim();
+  const session = verifySessionToken(token);
+  if (!session || session.operatorId !== LICENSE_SUPERUSER_OPERATOR_ID) {
+    res.status(403).json({
+      error: "Accesso negato: la gestione licenze \xE8 riservata esclusivamente al programmatore."
+    });
+    return;
+  }
+  req.operator = session;
+  next();
+}
+async function requireActiveLicense(_req, res, next) {
+  const status = await getLocalLicenseGateStatus();
+  if (!status.valid) {
+    res.status(403).json({
+      error: status.message || "Licenza software non attiva o non valida.",
+      code: "LICENSE_REQUIRED",
+      licenseStatus: status
+    });
+    return;
+  }
+  next();
+}
+
+// server/ws.ts
+import crypto8 from "node:crypto";
 
 // node_modules/ws/wrapper.mjs
 var import_stream = __toESM(require_stream(), 1);
@@ -35433,7 +36703,7 @@ function sanitizeWsClientId(rawClientId) {
   if (trimmed && SAFE_CLIENT_ID_REGEX.test(trimmed)) {
     return trimmed;
   }
-  return crypto7.randomUUID();
+  return crypto8.randomUUID();
 }
 function buildWsClientKey(operatorId, clientId) {
   return `${operatorId}:${clientId}`;
@@ -35460,7 +36730,7 @@ var RealtimeSyncHub = class {
         this.wss?.emit("connection", ws, req);
       });
     });
-    this.wss.on("connection", (ws, req) => {
+    this.wss.on("connection", async (ws, req) => {
       let url;
       try {
         url = new URL(req.url || "/", "http://localhost");
@@ -35472,6 +36742,11 @@ var RealtimeSyncHub = class {
       const session = verifySessionToken(token);
       if (!session) {
         ws.close(4001, "Unauthorized");
+        return;
+      }
+      const licenseStatus = await getLocalLicenseGateStatus();
+      if (!licenseStatus.valid) {
+        ws.close(4003, "License required");
         return;
       }
       let liveDisplayName = session.displayName;
@@ -35680,13 +36955,358 @@ async function startServer() {
     res.setHeader("Content-Disposition", "inline");
     res.sendFile(filePath);
   });
-  app.get("/api/auth/status", (_req, res) => {
+  app.get("/api/auth/status", async (_req, res) => {
     const settings = db.getData().settings;
+    const license = await getLocalLicenseGateStatus();
     res.json({
       needsSetup: needsInitialSetup(),
       shopName: settings.shopName,
-      theme: normalizeAppTheme(settings.theme)
+      theme: normalizeAppTheme(settings.theme),
+      license
     });
+  });
+  app.get("/api/licenses/status", async (req, res) => {
+    const forceRemoteRefresh = req.query.refresh === "1" || req.query.refresh === "true";
+    const status = await getLocalLicenseGateStatus({ forceRemoteRefresh });
+    res.json(status);
+  });
+  app.post("/api/licenses/activate", async (req, res) => {
+    const clientIp = req.ip || "unknown";
+    const rateKey = `activate:${clientIp}`;
+    if (isLicenseRateLimited(rateKey)) {
+      res.status(429).json({
+        error: "Troppi tentativi di attivazione falliti. Attendi qualche minuto prima di riprovare."
+      });
+      return;
+    }
+    const rawSerial = typeof req.body?.serialKey === "string" ? req.body.serialKey : "";
+    const label = typeof req.body?.label === "string" ? req.body.label : void 0;
+    const remoteInstallationId = typeof req.body?.installationId === "string" ? req.body.installationId.trim() : "";
+    if (remoteInstallationId.length > 0) {
+      if (remoteInstallationId.length < 8 || remoteInstallationId.length > 120) {
+        recordLicenseAttemptFailure(rateKey);
+        res.status(400).json({ valid: false, error: "Identificativo postazione non valido." });
+        return;
+      }
+      const normalized = normalizeSerialKey(rawSerial);
+      if (!isValidSerialFormat(normalized)) {
+        recordLicenseAttemptFailure(rateKey);
+        res.status(400).json({
+          valid: false,
+          reason: "invalid_format",
+          message: "Formato seriale non valido. Usa il formato RSFT-XXXX-XXXX-XXXX-XXXX."
+        });
+        return;
+      }
+      const record = db.findLicenseBySerial(normalized);
+      const evaluation = evaluateLicenseRecordForInstallation(record, remoteInstallationId, {
+        bindIfAllowed: true,
+        label
+      });
+      if (evaluation.valid && evaluation.updatedRecord) {
+        db.upsertLicense(evaluation.updatedRecord);
+        clearLicenseAttemptFailures(rateKey);
+        res.json({
+          valid: true,
+          license: evaluation.summary ?? null
+        });
+        return;
+      }
+      recordLicenseAttemptFailure(rateKey);
+      res.status(403).json({
+        valid: false,
+        reason: evaluation.reason,
+        message: evaluation.message || "Attivazione seriale non consentita.",
+        license: evaluation.summary ?? null
+      });
+      return;
+    }
+    const status = await activateLicenseOnThisInstallation(rawSerial, label);
+    if (!status.valid) {
+      recordLicenseAttemptFailure(rateKey);
+      res.status(403).json({
+        error: status.message || "Codice seriale non valido o non attivo.",
+        ...status
+      });
+      return;
+    }
+    clearLicenseAttemptFailures(rateKey);
+    res.json(status);
+  });
+  app.post("/api/licenses/verify", (req, res) => {
+    const clientIp = req.ip || "unknown";
+    const rateKey = `verify:${clientIp}`;
+    if (isLicenseRateLimited(rateKey)) {
+      res.status(429).json({
+        valid: false,
+        error: "Troppi tentativi di verifica licenza. Riprova tra qualche minuto."
+      });
+      return;
+    }
+    const rawSerial = typeof req.body?.serialKey === "string" ? req.body.serialKey : "";
+    const installationId = typeof req.body?.installationId === "string" ? req.body.installationId.trim() : "";
+    const normalized = normalizeSerialKey(rawSerial);
+    if (!isValidSerialFormat(normalized) || installationId.length < 8 || installationId.length > 120) {
+      recordLicenseAttemptFailure(rateKey);
+      res.status(400).json({
+        valid: false,
+        reason: "invalid_format",
+        message: "Parametri di verifica licenza non validi."
+      });
+      return;
+    }
+    const record = db.findLicenseBySerial(normalized);
+    const evaluation = evaluateLicenseRecordForInstallation(record, installationId, {
+      bindIfAllowed: false
+    });
+    if (!evaluation.valid || !record) {
+      recordLicenseAttemptFailure(rateKey);
+      res.status(403).json({
+        valid: false,
+        reason: evaluation.reason,
+        message: evaluation.message || "Licenza non valida.",
+        license: evaluation.summary ?? null
+      });
+      return;
+    }
+    const boundIndex = record.boundInstallations.findIndex(
+      (item) => item.installationId === installationId
+    );
+    if (boundIndex === -1) {
+      recordLicenseAttemptFailure(rateKey);
+      res.status(403).json({
+        valid: false,
+        reason: "not_found",
+        message: "Questa postazione non risulta ancora attivata per il seriale indicato.",
+        license: evaluation.summary ?? null
+      });
+      return;
+    }
+    const lastSeenMs = Date.parse(record.boundInstallations[boundIndex].lastSeenAt || "");
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    if (!Number.isFinite(lastSeenMs) || Date.now() - lastSeenMs > 5 * 6e4) {
+      const nextBindings = [...record.boundInstallations];
+      nextBindings[boundIndex] = {
+        ...nextBindings[boundIndex],
+        lastSeenAt: nowIso
+      };
+      db.upsertLicense({
+        ...record,
+        boundInstallations: nextBindings,
+        updatedAt: nowIso
+      });
+    }
+    clearLicenseAttemptFailures(rateKey);
+    res.json({
+      valid: true,
+      license: evaluation.summary ?? null
+    });
+  });
+  app.post("/api/licenses/superuser-auth", (req, res) => {
+    const clientIp = req.ip || "unknown";
+    const rateKey = `superuser:${clientIp}`;
+    if (isLicenseRateLimited(rateKey)) {
+      res.status(429).json({
+        error: "Troppi tentativi falliti. Attendi qualche minuto prima di riprovare."
+      });
+      return;
+    }
+    const username = typeof req.body?.username === "string" ? req.body.username : "";
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
+    if (req.body?.setup === true && !isLicenseSuperuserConfigured()) {
+      try {
+        const result2 = setupInitialLicenseSuperuser(username, password);
+        clearLicenseAttemptFailures(rateKey);
+        res.status(201).json(result2);
+        return;
+      } catch (err) {
+        recordLicenseAttemptFailure(rateKey);
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Errore configurazione superuser."
+        });
+        return;
+      }
+    }
+    const result = authenticateLicenseSuperuser(username, password);
+    if (!result) {
+      recordLicenseAttemptFailure(rateKey);
+      res.status(401).json({ error: "Credenziali superuser non valide." });
+      return;
+    }
+    clearLicenseAttemptFailures(rateKey);
+    res.json(result);
+  });
+  app.post("/api/licenses/superuser-password", requireLicenseManager, (req, res) => {
+    const currentPassword = typeof req.body?.currentPassword === "string" ? req.body.currentPassword : "";
+    const newPassword = typeof req.body?.newPassword === "string" ? req.body.newPassword : "";
+    try {
+      rotateLicenseSuperuserPassword(currentPassword, newPassword);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Errore aggiornamento password superuser."
+      });
+    }
+  });
+  app.post("/api/licenses/deactivate", requireLicenseManager, async (req, res) => {
+    const activeSerial = db.getActiveLicenseSerial();
+    const installationId = db.getOrCreateInstallationId();
+    const shouldUnbind = req.body?.unbindThisInstallation !== false;
+    if (shouldUnbind && activeSerial) {
+      const existing = db.findLicenseBySerial(activeSerial);
+      if (existing) {
+        const filtered = existing.boundInstallations.filter(
+          (item) => item.installationId !== installationId
+        );
+        if (filtered.length !== existing.boundInstallations.length) {
+          db.upsertLicense({
+            ...existing,
+            boundInstallations: filtered,
+            updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+          });
+        }
+      }
+    }
+    db.setActiveLicenseSerial("");
+    invalidateRemoteLicenseCache();
+    const status = await getLocalLicenseGateStatus();
+    res.json(status);
+  });
+  app.post("/api/licenses/gate", requireLicenseManager, async (req, res) => {
+    const suspended = Boolean(req.body?.suspended);
+    try {
+      setLicenseGateSuspended(suspended);
+      const status = await getLocalLicenseGateStatus();
+      res.json(status);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Errore aggiornamento stato blocco seriale."
+      });
+    }
+  });
+  app.get("/api/admin/licenses", requireLicenseManager, async (_req, res) => {
+    const licenses = db.listLicenses();
+    const status = await getLocalLicenseGateStatus();
+    res.json({ licenses, status });
+  });
+  app.post("/api/admin/licenses", requireLicenseManager, async (req, res) => {
+    try {
+      let record = createNewLicenseRecord({
+        customerName: req.body?.customerName,
+        customerCompany: req.body?.customerCompany,
+        customerEmail: req.body?.customerEmail,
+        customerPhone: req.body?.customerPhone,
+        customerVat: req.body?.customerVat,
+        plan: req.body?.plan,
+        status: req.body?.status,
+        maxActivations: req.body?.maxActivations,
+        expiresAt: req.body?.expiresAt,
+        notes: req.body?.notes,
+        customSerialKey: req.body?.customSerialKey,
+        createdBy: req.operator?.displayName || "Amministratore"
+      });
+      if (req.body?.activateLocally === true) {
+        const activation = await activateLicenseOnThisInstallation(
+          record.serialKey,
+          typeof req.body?.installationLabel === "string" ? req.body.installationLabel : void 0
+        );
+        if (activation.valid) {
+          record = db.findLicenseById(record.id) || record;
+        }
+      }
+      const status = await getLocalLicenseGateStatus();
+      res.status(201).json({ record, status });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Errore creazione codice seriale."
+      });
+    }
+  });
+  app.put("/api/admin/licenses/:id", requireLicenseManager, async (req, res) => {
+    const id = typeof req.params.id === "string" ? req.params.id : "";
+    const existing = db.findLicenseById(id);
+    if (!existing) {
+      res.status(404).json({ error: "Licenza non trovata." });
+      return;
+    }
+    try {
+      const record = updateExistingLicenseRecord(existing, {
+        customerName: req.body?.customerName,
+        customerCompany: req.body?.customerCompany,
+        customerEmail: req.body?.customerEmail,
+        customerPhone: req.body?.customerPhone,
+        customerVat: req.body?.customerVat,
+        plan: req.body?.plan,
+        status: req.body?.status,
+        maxActivations: req.body?.maxActivations,
+        expiresAt: req.body?.expiresAt,
+        notes: req.body?.notes
+      });
+      invalidateRemoteLicenseCache();
+      const status = await getLocalLicenseGateStatus();
+      res.json({ record, status });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : "Errore aggiornamento licenza."
+      });
+    }
+  });
+  app.patch("/api/admin/licenses/:id/status", requireLicenseManager, async (req, res) => {
+    const id = typeof req.params.id === "string" ? req.params.id : "";
+    const existing = db.findLicenseById(id);
+    if (!existing) {
+      res.status(404).json({ error: "Licenza non trovata." });
+      return;
+    }
+    const nextStatus = req.body?.status;
+    if (nextStatus !== "attivo" && nextStatus !== "sospeso" && nextStatus !== "revocato") {
+      res.status(400).json({ error: "Stato licenza non valido." });
+      return;
+    }
+    const record = updateExistingLicenseRecord(existing, { status: nextStatus });
+    invalidateRemoteLicenseCache();
+    const status = await getLocalLicenseGateStatus();
+    res.json({ record, status });
+  });
+  app.post("/api/admin/licenses/:id/unbind", requireLicenseManager, async (req, res) => {
+    const id = typeof req.params.id === "string" ? req.params.id : "";
+    const existing = db.findLicenseById(id);
+    if (!existing) {
+      res.status(404).json({ error: "Licenza non trovata." });
+      return;
+    }
+    const targetInstallationId = typeof req.body?.installationId === "string" ? req.body.installationId.trim() : "";
+    const nextBindings = targetInstallationId ? existing.boundInstallations.filter((item) => item.installationId !== targetInstallationId) : [];
+    const record = db.upsertLicense({
+      ...existing,
+      boundInstallations: nextBindings,
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    });
+    invalidateRemoteLicenseCache();
+    const status = await getLocalLicenseGateStatus();
+    res.json({ record, status });
+  });
+  app.delete("/api/admin/licenses/:id", requireLicenseManager, async (req, res) => {
+    const id = typeof req.params.id === "string" ? req.params.id : "";
+    const existing = db.findLicenseById(id);
+    if (!existing) {
+      res.status(404).json({ error: "Licenza non trovata." });
+      return;
+    }
+    db.deleteLicense(id);
+    if (db.getActiveLicenseSerial() === existing.serialKey) {
+      db.setActiveLicenseSerial("");
+    }
+    invalidateRemoteLicenseCache();
+    const status = await getLocalLicenseGateStatus();
+    res.json({ ok: true, status });
+  });
+  app.use("/api", (req, res, next) => {
+    if (req.path.startsWith("/public/")) {
+      next();
+      return;
+    }
+    requireActiveLicense(req, res, next).catch(next);
   });
   app.post("/api/auth/setup", async (req, res) => {
     if (!needsInitialSetup()) {
@@ -35787,6 +37407,7 @@ async function startServer() {
       spares: data.spares,
       appointments: data.appointments,
       reminders: data.reminders,
+      usedPurchases: data.usedPurchases,
       settings: data.settings,
       operators: db.getOperatorsSafe(),
       nasInfo: db.getNasInfo(),
@@ -36284,7 +37905,7 @@ async function startServer() {
       }
     }
     const nowMs = Date.now();
-    const token = crypto8.randomBytes(24).toString("base64url");
+    const token = crypto9.randomBytes(24).toString("base64url");
     const record = {
       token,
       kind: "repair",
@@ -36344,7 +37965,7 @@ async function startServer() {
     const rawMode = req.body?.mode;
     const mode = rawMode === "consegna" ? "consegna" : "accettazione";
     const nowMs = Date.now();
-    const token = crypto8.randomBytes(24).toString("base64url");
+    const token = crypto9.randomBytes(24).toString("base64url");
     const record = {
       token,
       repairId: repair.id,
@@ -36464,7 +38085,7 @@ async function startServer() {
       }
     }
     const nowMs = Date.now();
-    const token = crypto8.randomBytes(24).toString("base64url");
+    const token = crypto9.randomBytes(24).toString("base64url");
     const record = {
       token,
       kind: "operator",
@@ -36511,6 +38132,75 @@ async function startServer() {
     }
     res.json({ status: "pending", expiresAt: session.expiresAt });
   });
+  app.post("/api/used-purchases/signature-session", requireAuth, (req, res) => {
+    pruneSignatureSessions();
+    const rawUsedPurchaseId = typeof req.body?.usedPurchaseId === "string" ? req.body.usedPurchaseId.trim().slice(0, 80) : "";
+    const rawSellerName = sanitizeSafeDatabaseText(asString(req.body?.sellerName, "")).trim().slice(0, 120);
+    const rawDeviceLabel = sanitizeSafeDatabaseText(asString(req.body?.deviceLabel, "")).trim().slice(0, 120);
+    let resolvedSellerName = rawSellerName || "Venditore";
+    let resolvedDeviceLabel = rawDeviceLabel || "Dispositivo usato";
+    let resolvedUsedPurchaseId;
+    if (rawUsedPurchaseId) {
+      const existingPurchase = db.getData().usedPurchases.find((u) => u.id === rawUsedPurchaseId);
+      if (existingPurchase) {
+        resolvedUsedPurchaseId = existingPurchase.id;
+        resolvedSellerName = rawSellerName || `${existingPurchase.sellerLastName} ${existingPurchase.sellerFirstName}`.trim() || "Venditore";
+        resolvedDeviceLabel = rawDeviceLabel || `${existingPurchase.brand} ${existingPurchase.model}`.trim() || "Dispositivo usato";
+      }
+      for (const [tok, rec] of signatureSessions.entries()) {
+        if (rec.kind === "used_purchase" && rec.usedPurchaseId && rec.usedPurchaseId === rawUsedPurchaseId && !rec.completed) {
+          signatureSessions.delete(tok);
+        }
+      }
+    }
+    const nowMs = Date.now();
+    const token = crypto9.randomBytes(24).toString("base64url");
+    const record = {
+      token,
+      kind: "used_purchase",
+      usedPurchaseId: resolvedUsedPurchaseId,
+      sellerName: resolvedSellerName,
+      deviceLabel: resolvedDeviceLabel,
+      createdAt: nowMs,
+      expiresAt: nowMs + SIGNATURE_SESSION_TTL_MS,
+      completed: false
+    };
+    signatureSessions.set(token, record);
+    res.status(201).json({
+      token: record.token,
+      usedPurchaseId: record.usedPurchaseId,
+      sellerName: resolvedSellerName,
+      deviceLabel: resolvedDeviceLabel,
+      expiresAt: record.expiresAt
+    });
+  });
+  app.get("/api/used-purchases/signature-session/:token", requireAuth, (req, res) => {
+    pruneSignatureSessions();
+    const token = req.params.token;
+    if (!SIGNATURE_TOKEN_REGEX.test(token)) {
+      res.status(404).json({ status: "expired" });
+      return;
+    }
+    const session = signatureSessions.get(token);
+    if (!session || session.kind !== "used_purchase") {
+      res.json({ status: "expired" });
+      return;
+    }
+    if (session.completed) {
+      res.json({
+        status: "completed",
+        signedAt: session.signedAt,
+        signatureDataUrl: session.signatureDataUrl
+      });
+      return;
+    }
+    if (Date.now() > session.expiresAt) {
+      signatureSessions.delete(token);
+      res.json({ status: "expired", expiresAt: session.expiresAt });
+      return;
+    }
+    res.json({ status: "pending", expiresAt: session.expiresAt });
+  });
   app.get("/api/public/signature-session/:token", (req, res) => {
     if (!checkPublicSignatureRateLimit(req, res)) return;
     pruneSignatureSessions();
@@ -36537,6 +38227,19 @@ async function startServer() {
         shopName: data.settings.shopName,
         deviceLabel: "Ricevuta accettazione e consegna",
         customerDisplay: session.operatorName || "Tecnico",
+        expiresAt: session.expiresAt,
+        completed: session.completed,
+        signedAt: session.signedAt
+      });
+      return;
+    }
+    if (session.kind === "used_purchase") {
+      res.json({
+        kind: "used_purchase",
+        ticketNumber: "",
+        shopName: data.settings.shopName,
+        deviceLabel: session.deviceLabel || "Dispositivo usato",
+        customerDisplay: session.sellerName || "Venditore",
         expiresAt: session.expiresAt,
         completed: session.completed,
         signedAt: session.signedAt
@@ -36625,6 +38328,31 @@ async function startServer() {
       });
       return;
     }
+    if (session.kind === "used_purchase") {
+      const persistedSignatureUrl = db.externalizeMediaDataUrl(rawSignature) || rawSignature;
+      if (session.usedPurchaseId) {
+        const existingPurchase = db.getData().usedPurchases.find((u) => u.id === session.usedPurchaseId);
+        if (existingPurchase) {
+          const savedPurchase = await db.upsertUsedPurchase({
+            ...existingPurchase,
+            sellerSignature: persistedSignatureUrl,
+            sellerSignedAt: nowIso,
+            updatedAt: nowIso
+          });
+          realtimeHub.broadcast({ type: "usedPurchase:upserted", usedPurchase: savedPurchase });
+        }
+      }
+      session.completed = true;
+      session.signedAt = nowIso;
+      session.signatureDataUrl = persistedSignatureUrl;
+      res.json({
+        ok: true,
+        kind: "used_purchase",
+        signedAt: nowIso,
+        ticketNumber: ""
+      });
+      return;
+    }
     const repair = db.getData().repairs.find((r) => r.id === session.repairId);
     if (!repair) {
       signatureSessions.delete(token);
@@ -36706,7 +38434,7 @@ async function startServer() {
       }
     }
     const nowMs = Date.now();
-    const token = crypto8.randomBytes(24).toString("base64url");
+    const token = crypto9.randomBytes(24).toString("base64url");
     const record = {
       token,
       repairId: repair.id,
@@ -36767,6 +38495,69 @@ async function startServer() {
       maxPhotos: MAX_DEVICE_PHOTOS
     });
   });
+  app.post("/api/used-purchases/document-session", requireAuth, (req, res) => {
+    prunePhotoSessions();
+    const rawUsedPurchaseId = typeof req.body?.usedPurchaseId === "string" ? req.body.usedPurchaseId.trim() : "";
+    const existingPurchase = rawUsedPurchaseId ? db.getData().usedPurchases.find((u) => u.id === rawUsedPurchaseId) : void 0;
+    const rawExistingCount = Number(req.body?.existingCount);
+    const clientCount = Number.isFinite(rawExistingCount) && rawExistingCount > 0 ? Math.min(MAX_USED_PURCHASE_DOCUMENTS, Math.floor(rawExistingCount)) : 0;
+    const existingCount = existingPurchase ? Math.min(
+      MAX_USED_PURCHASE_DOCUMENTS,
+      Math.max(existingPurchase.documentAttachments?.length ?? 0, clientCount)
+    ) : clientCount;
+    const sellerName = typeof req.body?.sellerName === "string" && req.body.sellerName.trim() ? sanitizeSafeDatabaseText(req.body.sellerName).trim().slice(0, 120) : existingPurchase ? `${existingPurchase.sellerLastName} ${existingPurchase.sellerFirstName}`.trim() : "";
+    const deviceLabel = typeof req.body?.deviceLabel === "string" && req.body.deviceLabel.trim() ? sanitizeSafeDatabaseText(req.body.deviceLabel).trim().slice(0, 120) : existingPurchase ? `${existingPurchase.brand} ${existingPurchase.model}`.trim() : "";
+    const nowMs = Date.now();
+    const token = crypto9.randomBytes(24).toString("base64url");
+    const record = {
+      token,
+      repairId: "",
+      target: "used_purchase_document",
+      usedPurchaseId: existingPurchase?.id || void 0,
+      sellerName,
+      deviceLabel,
+      initialExistingCount: existingCount,
+      uploadedDocuments: [],
+      createdAt: nowMs,
+      expiresAt: nowMs + PHOTO_SESSION_TTL_MS,
+      uploadedIds: []
+    };
+    photoSessions.set(token, record);
+    res.status(201).json({
+      token: record.token,
+      target: record.target,
+      expiresAt: record.expiresAt,
+      existingCount,
+      maxPhotos: MAX_USED_PURCHASE_DOCUMENTS
+    });
+  });
+  app.get("/api/used-purchases/document-session/:token", requireAuth, (req, res) => {
+    prunePhotoSessions();
+    const token = req.params.token;
+    if (!SIGNATURE_TOKEN_REGEX.test(token)) {
+      res.json({ status: "expired" });
+      return;
+    }
+    const session = photoSessions.get(token);
+    if (!session || session.target !== "used_purchase_document") {
+      res.json({ status: "expired" });
+      return;
+    }
+    if (Date.now() > session.expiresAt) {
+      photoSessions.delete(token);
+      res.json({ status: "expired", expiresAt: session.expiresAt });
+      return;
+    }
+    res.json({
+      status: "active",
+      target: session.target,
+      expiresAt: session.expiresAt,
+      documents: session.uploadedDocuments ?? [],
+      uploadedIds: session.uploadedIds,
+      addedCount: session.uploadedIds.length,
+      maxPhotos: MAX_USED_PURCHASE_DOCUMENTS
+    });
+  });
   app.get("/api/public/photo-session/:token", (req, res) => {
     if (!checkPublicPhotoRateLimit(req, res)) return;
     prunePhotoSessions();
@@ -36786,6 +38577,37 @@ async function startServer() {
       return;
     }
     const data = db.getData();
+    if (session.target === "used_purchase_document") {
+      const linkedPurchase = session.usedPurchaseId ? data.usedPurchases.find((u) => u.id === session.usedPurchaseId) : void 0;
+      const uploadedDocs = session.uploadedDocuments ?? [];
+      const existingCount = Math.min(
+        MAX_USED_PURCHASE_DOCUMENTS,
+        Math.max(
+          (session.initialExistingCount ?? 0) + uploadedDocs.length,
+          linkedPurchase?.documentAttachments?.length ?? 0
+        )
+      );
+      const sellerParts = (session.sellerName || "").trim().split(/\s+/);
+      const sellerDisplay = sellerParts.length >= 2 ? formatMinimalCustomerDisplay(sellerParts.slice(1).join(" "), sellerParts[0]) : session.sellerName || "Venditore";
+      res.json({
+        ticketNumber: "ACQUISTO USATO",
+        shopName: data.settings.shopName,
+        target: "used_purchase_document",
+        deviceLabel: session.deviceLabel || "Dispositivo usato",
+        customerDisplay: sellerDisplay,
+        expiresAt: session.expiresAt,
+        existingCount,
+        maxPhotos: MAX_USED_PURCHASE_DOCUMENTS,
+        remainingSlots: Math.max(0, MAX_USED_PURCHASE_DOCUMENTS - existingCount),
+        uploadedPhotos: uploadedDocs.map((d) => ({
+          id: d.id,
+          name: d.name,
+          dataUrl: d.dataUrl,
+          addedAt: d.addedAt
+        }))
+      });
+      return;
+    }
     const repair = data.repairs.find((r) => r.id === session.repairId);
     if (!repair) {
       photoSessions.delete(token);
@@ -36830,6 +38652,94 @@ async function startServer() {
     if (Date.now() > session.expiresAt) {
       photoSessions.delete(token);
       res.status(410).json({ error: "Il QR code \xE8 scaduto. Genera un nuovo QR code dal gestionale." });
+      return;
+    }
+    if (session.target === "used_purchase_document") {
+      const linkedPurchase = session.usedPurchaseId ? db.getData().usedPurchases.find((u) => u.id === session.usedPurchaseId) : void 0;
+      const uploadedDocs = session.uploadedDocuments ?? [];
+      const currentCount = Math.min(
+        MAX_USED_PURCHASE_DOCUMENTS,
+        Math.max(
+          (session.initialExistingCount ?? 0) + uploadedDocs.length,
+          linkedPurchase?.documentAttachments?.length ?? 0
+        )
+      );
+      const remainingSlots2 = Math.max(0, MAX_USED_PURCHASE_DOCUMENTS - currentCount);
+      if (remainingSlots2 === 0) {
+        res.status(409).json({
+          error: `Limite massimo raggiunto (${MAX_USED_PURCHASE_DOCUMENTS} documenti per acquisto).`
+        });
+        return;
+      }
+      const rawItems = Array.isArray(req.body?.photos) ? req.body.photos : req.body?.dataUrl ? [{ name: req.body?.name, dataUrl: req.body.dataUrl }] : null;
+      if (!rawItems || rawItems.length === 0) {
+        res.status(400).json({ error: "Nessun documento valido ricevuto." });
+        return;
+      }
+      const nowIso2 = (/* @__PURE__ */ new Date()).toISOString();
+      const cappedItems2 = rawItems.slice(0, remainingSlots2);
+      const acceptedDocs = [];
+      for (let i = 0; i < cappedItems2.length; i++) {
+        const item = cappedItems2[i];
+        const rawDataUrl = typeof item?.dataUrl === "string" ? item.dataUrl.trim() : "";
+        if (rawDataUrl.length < 40 || !isValidUsedPurchaseDocumentDataUrl(rawDataUrl) || !rawDataUrl.startsWith("data:")) {
+          res.status(400).json({
+            error: "Formato documento non valido. Sono supportati solo file JPEG, PNG, WEBP o PDF."
+          });
+          return;
+        }
+        const mimeMatch = /^data:(image\/(?:jpeg|jpg|png|webp)|application\/pdf);base64,/i.exec(
+          rawDataUrl
+        );
+        const derivedMime = mimeMatch && mimeMatch[1].toLowerCase() !== "image/jpg" ? mimeMatch[1].toLowerCase() : "image/jpeg";
+        const ext = derivedMime === "application/pdf" ? "pdf" : derivedMime === "image/png" ? "png" : "jpg";
+        const num = currentCount + acceptedDocs.length + 1;
+        const cleanName = sanitizeSafeFilename(
+          typeof item?.name === "string" && item.name.trim() ? item.name.trim() : `documento-${num}.${ext}`,
+          `documento-${num}.${ext}`
+        ).slice(0, 140);
+        const externalizedUrl = db.externalizeMediaDataUrl(rawDataUrl);
+        acceptedDocs.push({
+          id: `udoc_${Date.now()}_${crypto9.randomBytes(4).toString("hex")}`,
+          name: cleanName,
+          mimeType: derivedMime,
+          dataUrl: externalizedUrl,
+          addedAt: nowIso2
+        });
+      }
+      session.uploadedDocuments = [...uploadedDocs, ...acceptedDocs];
+      for (const doc of acceptedDocs) {
+        session.uploadedIds.push(doc.id);
+      }
+      let finalTotal = Math.min(
+        MAX_USED_PURCHASE_DOCUMENTS,
+        (session.initialExistingCount ?? 0) + session.uploadedDocuments.length
+      );
+      if (linkedPurchase) {
+        const mergedDocs = [...linkedPurchase.documentAttachments ?? [], ...acceptedDocs].slice(
+          0,
+          MAX_USED_PURCHASE_DOCUMENTS
+        );
+        const saved2 = await db.upsertUsedPurchase({
+          ...linkedPurchase,
+          documentAttachments: mergedDocs,
+          updatedAt: nowIso2
+        });
+        finalTotal = saved2.documentAttachments?.length ?? mergedDocs.length;
+        realtimeHub.broadcast({ type: "usedPurchase:upserted", usedPurchase: saved2 });
+      }
+      res.json({
+        ok: true,
+        addedPhotos: acceptedDocs.map((d) => ({
+          id: d.id,
+          name: d.name,
+          dataUrl: d.dataUrl,
+          addedAt: d.addedAt
+        })),
+        totalPhotos: finalTotal,
+        remainingSlots: Math.max(0, MAX_USED_PURCHASE_DOCUMENTS - finalTotal),
+        maxPhotos: MAX_USED_PURCHASE_DOCUMENTS
+      });
       return;
     }
     const repair = db.getData().repairs.find((r) => r.id === session.repairId);
@@ -36877,7 +38787,7 @@ async function startServer() {
         const rawName = typeof item?.name === "string" ? item.name.trim().replace(/[\r\n\t]+/g, " ").slice(0, 80) : "";
         const num = existingAttachments.length + acceptedAttachments.length + 1;
         acceptedAttachments.push({
-          id: `att_${Date.now()}_${crypto8.randomBytes(4).toString("hex")}`,
+          id: `att_${Date.now()}_${crypto9.randomBytes(4).toString("hex")}`,
           name: rawName || `allegato-${num}.jpg`,
           mimeType: derivedMime,
           dataUrl: rawDataUrl,
@@ -36935,7 +38845,7 @@ async function startServer() {
       const isTimestamped = item?.timestamped === true;
       const photoNumber = existingPhotos.length + acceptedPhotos.length + 1;
       acceptedPhotos.push({
-        id: `photo_${Date.now()}_${crypto8.randomBytes(4).toString("hex")}`,
+        id: `photo_${Date.now()}_${crypto9.randomBytes(4).toString("hex")}`,
         name: rawName || `foto-${photoNumber}.jpg`,
         dataUrl: rawDataUrl,
         addedAt: nowIso,
@@ -37005,7 +38915,7 @@ async function startServer() {
         return;
       }
     }
-    const token = crypto8.randomBytes(24).toString("base64url");
+    const token = crypto9.randomBytes(24).toString("base64url");
     const record = {
       token,
       repairId: repair.id,
@@ -37130,7 +39040,7 @@ async function startServer() {
       }
     }
     const nowMs = Date.now();
-    const token = crypto8.randomBytes(24).toString("base64url");
+    const token = crypto9.randomBytes(24).toString("base64url");
     const record = {
       token,
       repairId: repair.id,
@@ -37143,7 +39053,7 @@ async function startServer() {
     const proto = forwardedProto === "https" || forwardedProto === "http" ? forwardedProto : req.protocol || "http";
     const hostHeader = String(req.headers["x-forwarded-host"] || req.headers.host || "").split(",")[0]?.trim();
     const requestOrigin = hostHeader ? `${proto}://${hostHeader}` : `http://localhost:${PORT}`;
-    const lanIps = extractLanIpv4Addresses(os4.networkInterfaces());
+    const lanIps = extractLanIpv4Addresses(os5.networkInterfaces());
     const configuredPublicOrigin = normalizePublicBaseUrl(process.env.PUBLIC_APP_URL);
     let requestHostname = "localhost";
     let requestIsHttps = false;
@@ -37486,7 +39396,7 @@ async function startServer() {
         } : splitCustomerFullName(trimmedCustomerName);
         if (split.firstName) {
           const newCustomer = {
-            id: `cust_${Date.now()}_${crypto8.randomBytes(3).toString("hex")}`,
+            id: `cust_${Date.now()}_${crypto9.randomBytes(3).toString("hex")}`,
             firstName: split.firstName,
             lastName: split.lastName,
             phone: trimmedCustomerPhone,
@@ -37505,7 +39415,7 @@ async function startServer() {
       }
     }
     const spare = {
-      id: existing?.id || (typeof body.id === "string" && body.id.trim() ? body.id.trim() : `sp_${Date.now()}_${crypto8.randomBytes(3).toString("hex")}`),
+      id: existing?.id || (typeof body.id === "string" && body.id.trim() ? body.id.trim() : `sp_${Date.now()}_${crypto9.randomBytes(3).toString("hex")}`),
       itemType: resolvedItemType,
       category: rawCategory.slice(0, 80) || (resolvedItemType === "accessorio" ? "Accessorio al banco" : "SCHERMO"),
       brand: cleanedBrand.slice(0, 80) || "Universale",
@@ -37609,7 +39519,7 @@ async function startServer() {
       } : splitCustomerFullName(trimmedName);
       if (split.firstName) {
         const newCustomer = {
-          id: `cust_${Date.now()}_${crypto8.randomBytes(3).toString("hex")}`,
+          id: `cust_${Date.now()}_${crypto9.randomBytes(3).toString("hex")}`,
           firstName: split.firstName,
           lastName: split.lastName,
           phone: trimmedPhone,
@@ -37626,7 +39536,7 @@ async function startServer() {
     }
     const nextLinkedRepairId = typeof body.linkedRepairId === "string" && body.linkedRepairId.trim() ? body.linkedRepairId.trim() : existing?.linkedRepairId;
     const appointment = {
-      id: existing?.id || (typeof body.id === "string" && body.id.trim() ? body.id.trim() : `apt_${Date.now()}_${crypto8.randomBytes(3).toString("hex")}`),
+      id: existing?.id || (typeof body.id === "string" && body.id.trim() ? body.id.trim() : `apt_${Date.now()}_${crypto9.randomBytes(3).toString("hex")}`),
       customerId: resolvedCustomerId,
       customerName: trimmedName,
       customerFirstName: resolvedFirstName || void 0,
@@ -37697,7 +39607,7 @@ async function startServer() {
       nextCompletedAt = void 0;
     }
     const reminder = {
-      id: existing?.id || (typeof body.id === "string" && body.id.trim() ? body.id.trim() : `rem_${Date.now()}_${crypto8.randomBytes(3).toString("hex")}`),
+      id: existing?.id || (typeof body.id === "string" && body.id.trim() ? body.id.trim() : `rem_${Date.now()}_${crypto9.randomBytes(3).toString("hex")}`),
       date: dateValue,
       customerId: typeof body.customerId === "string" && body.customerId.trim() ? body.customerId.trim() : existing?.customerId,
       customerName: trimmedCustomerName,
@@ -37720,6 +39630,167 @@ async function startServer() {
       return;
     }
     realtimeHub.broadcast({ type: "reminder:deleted", id: req.params.id, actorId });
+    res.json({ ok: true });
+  });
+  app.post("/api/used-purchases", requireAuth, async (req, res) => {
+    const actorId = req.headers["x-client-id"];
+    const body = req.body;
+    if (!body || typeof body !== "object") {
+      res.status(400).json({ error: "Dati acquisto usato incompleti." });
+      return;
+    }
+    const sellerLastName = sanitizeSafeDatabaseText(asString(body.sellerLastName, "")).trim().slice(0, 120);
+    const sellerFirstName = sanitizeSafeDatabaseText(asString(body.sellerFirstName, "")).trim().slice(0, 120);
+    const sellerPhone = sanitizeSafeDatabaseText(asString(body.sellerPhone, "")).trim().slice(0, 60);
+    const documentType = sanitizeSafeDatabaseText(asString(body.documentType, "")).trim().slice(0, 80);
+    const documentNumber = sanitizeSafeDatabaseText(asString(body.documentNumber, "")).trim().slice(0, 80).toUpperCase();
+    const documentIssueDate = sanitizeIsoDateInput(asString(body.documentIssueDate, ""));
+    const documentExpiryDate = sanitizeIsoDateInput(asString(body.documentExpiryDate, ""));
+    const brand = sanitizeSafeDatabaseText(asString(body.brand, "")).trim().slice(0, 80);
+    const model = sanitizeSafeDatabaseText(asString(body.model, "")).trim().slice(0, 120);
+    const imeiOrSerial = sanitizeImeiOrSerial(
+      sanitizeSafeDatabaseText(asString(body.imeiOrSerial, "")).slice(0, 120)
+    );
+    const purchasePrice = sanitizeEuroAmount(body.purchasePrice);
+    const paymentMethod = normalizeUsedPurchasePaymentMethod(body.paymentMethod);
+    const purchaseDate = sanitizeIsoDateInput(asString(body.purchaseDate, "")) || getItalianDateInputValue();
+    const rawTime = sanitizeDeliveryTimeInput(asString(body.purchaseTime, ""));
+    const purchaseTime = rawTime || "00:00";
+    if (!sellerLastName || !sellerFirstName) {
+      res.status(400).json({ error: "Inserisci sia il cognome sia il nome del venditore." });
+      return;
+    }
+    if (!sellerPhone) {
+      res.status(400).json({ error: "Inserisci il numero di cellulare del venditore." });
+      return;
+    }
+    if (!documentType || !documentNumber) {
+      res.status(400).json({ error: "Inserisci il tipo e il numero del documento di riconoscimento." });
+      return;
+    }
+    if (!documentIssueDate || !documentExpiryDate) {
+      res.status(400).json({
+        error: "Inserisci sia la data di rilascio sia la data di scadenza del documento."
+      });
+      return;
+    }
+    if (documentExpiryDate < documentIssueDate) {
+      res.status(400).json({
+        error: "La data di scadenza del documento non pu\xF2 essere precedente alla data di rilascio."
+      });
+      return;
+    }
+    if (!brand || !model) {
+      res.status(400).json({ error: "Inserisci sia la marca sia il modello del dispositivo." });
+      return;
+    }
+    if (!imeiOrSerial) {
+      res.status(400).json({ error: "Inserisci l'IMEI o il numero seriale del dispositivo." });
+      return;
+    }
+    if (typeof purchasePrice !== "number" || !Number.isFinite(purchasePrice) || purchasePrice <= 0) {
+      res.status(400).json({ error: "Inserisci un prezzo di acquisto valido maggiore di zero." });
+      return;
+    }
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const allUsedPurchases = db.getData().usedPurchases;
+    const existing = typeof body.id === "string" && body.id.trim() ? allUsedPurchases.find((u) => u.id === body.id?.trim()) : void 0;
+    const requestedProgressive = sanitizeUsedPurchaseProgressiveNumber(body.progressiveNumber);
+    let progressiveNumber;
+    if (requestedProgressive) {
+      if (hasDuplicateUsedPurchaseProgressiveNumber(
+        allUsedPurchases,
+        requestedProgressive,
+        existing?.id
+      )) {
+        res.status(409).json({
+          error: `Il numero progressivo "${requestedProgressive}" \xE8 gi\xE0 utilizzato da un altro modulo.`
+        });
+        return;
+      }
+      progressiveNumber = requestedProgressive;
+    } else if (existing?.progressiveNumber) {
+      progressiveNumber = existing.progressiveNumber;
+    } else {
+      progressiveNumber = findNextUsedPurchaseProgressiveNumber(allUsedPurchases);
+    }
+    const purchasePlace = sanitizeSafeDatabaseText(
+      asString(body.purchasePlace, existing?.purchasePlace ?? "")
+    ).trim().slice(0, 120);
+    let sellerSignature;
+    let sellerSignedAt;
+    if (body.sellerSignature === void 0) {
+      sellerSignature = existing?.sellerSignature;
+      sellerSignedAt = existing?.sellerSignedAt;
+    } else if (typeof body.sellerSignature === "string" && isAllowedPngSignatureInput(body.sellerSignature, MAX_SIGNATURE_DATA_URL_LENGTH)) {
+      sellerSignature = body.sellerSignature.trim();
+      sellerSignedAt = typeof body.sellerSignedAt === "string" && body.sellerSignedAt.trim() ? body.sellerSignedAt.trim().slice(0, 40) : existing?.sellerSignedAt || now;
+    } else {
+      sellerSignature = void 0;
+      sellerSignedAt = void 0;
+    }
+    let documentAttachments;
+    if (body.documentAttachments === void 0) {
+      documentAttachments = existing?.documentAttachments;
+    } else if (Array.isArray(body.documentAttachments)) {
+      const cleanDocs = [];
+      for (const rawDoc of body.documentAttachments.slice(0, MAX_USED_PURCHASE_DOCUMENTS)) {
+        if (!rawDoc || typeof rawDoc !== "object") continue;
+        const dataUrl = typeof rawDoc.dataUrl === "string" ? rawDoc.dataUrl.trim() : "";
+        if (!isValidUsedPurchaseDocumentDataUrl(dataUrl)) continue;
+        const name = sanitizeSafeFilename(
+          typeof rawDoc.name === "string" && rawDoc.name.trim() ? rawDoc.name.trim() : "documento",
+          "documento"
+        ).slice(0, 140);
+        const mimeType = typeof rawDoc.mimeType === "string" && rawDoc.mimeType.trim() ? rawDoc.mimeType.trim().slice(0, 80) : dataUrl.endsWith(".pdf") || dataUrl.startsWith("data:application/pdf") ? "application/pdf" : "image/jpeg";
+        const docId = typeof rawDoc.id === "string" && rawDoc.id.trim() ? rawDoc.id.trim().slice(0, 80) : `udoc_${Date.now()}_${crypto9.randomBytes(3).toString("hex")}`;
+        const addedAt = typeof rawDoc.addedAt === "string" && rawDoc.addedAt.trim() ? rawDoc.addedAt.trim().slice(0, 40) : now;
+        cleanDocs.push({
+          id: docId,
+          name,
+          mimeType,
+          dataUrl,
+          addedAt
+        });
+      }
+      documentAttachments = cleanDocs;
+    }
+    const record = {
+      id: existing?.id || (typeof body.id === "string" && body.id.trim() ? body.id.trim() : `used_${Date.now()}_${crypto9.randomBytes(3).toString("hex")}`),
+      progressiveNumber,
+      sellerLastName,
+      sellerFirstName,
+      sellerPhone,
+      documentType,
+      documentNumber,
+      documentIssueDate,
+      documentExpiryDate,
+      brand,
+      model,
+      imeiOrSerial,
+      purchasePrice,
+      paymentMethod,
+      purchaseDate,
+      purchaseTime,
+      ...purchasePlace ? { purchasePlace } : {},
+      ...sellerSignature ? { sellerSignature, sellerSignedAt } : {},
+      ...documentAttachments && documentAttachments.length > 0 ? { documentAttachments } : {},
+      operatorName: existing?.operatorName || req.operator?.displayName || "Operatore",
+      createdAt: existing?.createdAt || now,
+      updatedAt: now
+    };
+    const saved = await db.upsertUsedPurchase(record);
+    realtimeHub.broadcast({ type: "usedPurchase:upserted", usedPurchase: saved, actorId });
+    res.json(saved);
+  });
+  app.delete("/api/used-purchases/:id", requireAuth, async (req, res) => {
+    const actorId = req.headers["x-client-id"];
+    const deleted = await db.deleteUsedPurchase(req.params.id);
+    if (!deleted) {
+      res.status(404).json({ error: "Acquisto usato non trovato" });
+      return;
+    }
+    realtimeHub.broadcast({ type: "usedPurchase:deleted", id: req.params.id, actorId });
     res.json({ ok: true });
   });
   app.put("/api/settings", requireAuth, async (req, res) => {
@@ -37763,6 +39834,9 @@ async function startServer() {
         nasFolderLabel: currentSettings.nasFolderLabel,
         shopEmail: normalizedShopEmail,
         shopLogo: sanitizeShopLogoDataUrl(next.shopLogo),
+        shopStamp: sanitizeShopLogoDataUrl(
+          next.shopStamp !== void 0 ? next.shopStamp : currentSettings.shopStamp
+        ),
         shopOpeningHours: asString(next.shopOpeningHours, "").trim(),
         deviceTypes: normalizedTypes,
         hiddenDeviceTypes: normalizeHiddenDeviceTypes(next.hiddenDeviceTypes, normalizedTypes),
@@ -37798,6 +39872,9 @@ async function startServer() {
         autoBackup: requestedBackupCfg,
         printSettings: normalizePrintSettings(
           next.printSettings !== void 0 ? next.printSettings : currentSettings.printSettings
+        ),
+        usedValuationLinks: normalizeUsedValuationLinks(
+          next.usedValuationLinks !== void 0 ? next.usedValuationLinks : currentSettings.usedValuationLinks
         ),
         technicianSignature: next.technicianSignature === void 0 ? currentSettings.technicianSignature : isAllowedPngSignatureInput(next.technicianSignature, MAX_SIGNATURE_DATA_URL_LENGTH) ? next.technicianSignature.trim() : void 0,
         technicianSignatureSignedAt: next.technicianSignature === void 0 ? currentSettings.technicianSignatureSignedAt : isAllowedPngSignatureInput(next.technicianSignature, MAX_SIGNATURE_DATA_URL_LENGTH) ? typeof next.technicianSignatureSignedAt === "string" && next.technicianSignatureSignedAt.trim() ? next.technicianSignatureSignedAt.trim() : (/* @__PURE__ */ new Date()).toISOString() : void 0,
@@ -38336,7 +40413,7 @@ async function startServer() {
     }
   );
   server.listen(PORT, "0.0.0.0", () => {
-    const lanIps = extractLanIpv4Addresses(os4.networkInterfaces());
+    const lanIps = extractLanIpv4Addresses(os5.networkInterfaces());
     console.log(formatLanStartupBanner(PORT, lanIps, isProd));
     if (typeof process.send === "function") {
       process.send({ type: "server-ready", port: PORT });

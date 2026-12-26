@@ -4,8 +4,19 @@ import path from 'node:path';
 
 const rootDir = process.cwd();
 const outDir = path.join(rootDir, 'dist-electron');
+const buildAssetsDir = path.join(rootDir, 'build');
+const sourceIconsDir = path.join(rootDir, 'electron', 'assets');
 
 fs.mkdirSync(outDir, { recursive: true });
+fs.mkdirSync(buildAssetsDir, { recursive: true });
+
+for (const iconFile of ['icon.ico', 'icon.png']) {
+  const srcPath = path.join(sourceIconsDir, iconFile);
+  const destPath = path.join(buildAssetsDir, iconFile);
+  if (fs.existsSync(srcPath)) {
+    fs.copyFileSync(srcPath, destPath);
+  }
+}
 
 console.log('[build:electron] Bundling Electron main process, preload bridge, and production server...');
 
