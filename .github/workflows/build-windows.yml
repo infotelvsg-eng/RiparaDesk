@@ -46,6 +46,22 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if ("${{ github.ref_type }}" -eq "tag" -or "${{ inputs.publish_release }}" -eq "true") {
+            $ver = (Get-Content package.json -Raw | ConvertFrom-Json).version
+            $tag = "v$ver"
+            $remoteTag = git ls-remote --tags origin "refs/tags/$tag"
+            if (-not $remoteTag) {
+              git config user.name "github-actions[bot]"
+              git config user.email "github-actions[bot]@users.noreply.github.com"
+              git tag -f $tag
+              git push origin "refs/tags/$tag"
+            }
+            $ErrorActionPreference = 'Continue'
+            gh release view $tag *> $null
+            $releaseExists = ($LASTEXITCODE -eq 0)
+            $ErrorActionPreference = 'Stop'
+            if (-not $releaseExists) {
+              gh release create $tag --title "RiparaDesk $tag" --notes "Release RiparaDesk $tag"
+            }
             npx electron-builder --win --x64 --publish always
           } else {
             npx electron-builder --win --x64 --publish never
