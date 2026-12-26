@@ -1220,6 +1220,14 @@ export class SqliteStore {
     return Number(info?.changes || 0) > 0;
   }
 
+  public getLicenseSuperuserHash(): string {
+    return (this.getMeta('license_superuser_password_hash') || '').trim();
+  }
+
+  public setLicenseSuperuserHash(hash: string): void {
+    this.setMeta('license_superuser_password_hash', hash.trim());
+  }
+
   public close(): void {
     try {
       this.conn.exec('PRAGMA wal_checkpoint(TRUNCATE);');

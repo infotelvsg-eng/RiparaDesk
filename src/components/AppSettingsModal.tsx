@@ -18,7 +18,6 @@ import {
   FolderOpen,
   HardDriveDownload,
   Image as ImageIcon,
-  KeyRound,
   Laptop,
   Layers,
   Loader2,
@@ -59,7 +58,6 @@ import type {
   AutoBackupRecord,
   AutoBackupScope,
   BackupInfo,
-  LicenseGateStatus,
   Operator,
   OperatorRole,
   PrintSettingsConfig,
@@ -75,7 +73,6 @@ import {
 } from './RepairSettingsPanels';
 import { AppMemoryHealthPanel } from './AppMemoryHealthPanel';
 import { DesktopAppPanel } from './DesktopAppPanel';
-import { LicenseManagementPanel } from './LicenseManagementPanel';
 import { PrintSettingsPanel } from './PrintSettingsPanel';
 import { RepairSheetsManagementPanel } from './RepairSheetsManagementPanel';
 import { ThemeCustomizerPanel } from './ThemeCustomizerPanel';
@@ -90,7 +87,6 @@ type SettingsSectionId =
   | 'salvataggio'
   | 'schede'
   | 'memoria'
-  | 'licenze'
   | 'operatori';
 
 type TechQrTarget =
@@ -130,8 +126,6 @@ interface AppSettingsModalProps {
   onSettingsUpdated?: (settings: ShopSettings) => void;
   onDatabaseRestored?: () => Promise<void>;
   onDeleteOperator: (id: string) => Promise<void>;
-  licenseStatus?: LicenseGateStatus | null;
-  onLicenseStatusChanged?: (status: LicenseGateStatus) => void;
   onClose: () => void;
 }
 
@@ -197,8 +191,6 @@ export function AppSettingsModal({
   onSettingsUpdated,
   onDatabaseRestored,
   onDeleteOperator,
-  licenseStatus,
-  onLicenseStatusChanged,
   onClose,
 }: AppSettingsModalProps) {
   const [activeSection, setActiveSection] = useState<SettingsSectionId | null>(null);
@@ -530,13 +522,6 @@ export function AppSettingsModal({
       description:
         'Svuota la cache dell’app senza perdere dati, ottimizza il database, pulisci allegati orfani e verifica l’integrità.',
       icon: Activity,
-    },
-    {
-      id: 'licenze',
-      label: 'Licenze e Seriali',
-      description:
-        'Stato licenza attiva, emissione seriali firmati per i clienti, gestione scadenze, postazioni e vendite del software.',
-      icon: KeyRound,
     },
     ...(currentOperator.role === 'admin'
       ? [
@@ -2421,16 +2406,6 @@ export function AppSettingsModal({
               onRefreshBackupInfo={onRefreshBackupInfo}
               onFeedback={setFeedback}
               onError={setErrorMsg}
-            />
-          )}
-
-          {/* Section: Gestione Licenze e Seriali */}
-          {activeSection === 'licenze' && (
-            <LicenseManagementPanel
-              isAdmin={currentOperator.role === 'admin'}
-              shopName={settings.shopName}
-              initialStatus={licenseStatus}
-              onLicenseStatusChanged={onLicenseStatusChanged}
             />
           )}
             </div>

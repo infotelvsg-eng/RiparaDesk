@@ -128,17 +128,19 @@ import {
 import { db } from './server/db';
 import {
   activateLicenseOnThisInstallation,
-  authenticateVendorManager,
+  authenticateLicenseSuperuser,
   clearLicenseAttemptFailures,
   createNewLicenseRecord,
   evaluateLicenseRecordForInstallation,
   getLocalLicenseGateStatus,
-  getVendorMasterPasscode,
   invalidateRemoteLicenseCache,
   isLicenseRateLimited,
+  isLicenseSuperuserConfigured,
   recordLicenseAttemptFailure,
   requireActiveLicense,
   requireLicenseManager,
+  rotateLicenseSuperuserPassword,
+  setupInitialLicenseSuperuser,
   updateExistingLicenseRecord,
 } from './server/licenseService';
 import { getMimeTypeForMediaFilename } from './server/mediaStore';
@@ -474,74 +476,57 @@ async function startServer() {
     });
   });
 
-  app.post('/api/licenses/vendor-auth', async (req, res) => {
+  // Hidden programmer-only superuser authentication (Ctrl+Shift+Alt+L console)
+  app.post('/api/licenses/superuser-auth', (req, res) => {
     const clientIp = req.ip || 'unknown';
-    const rateKey = `vendor:${clientIp}`;
+    const rateKey = `superuser:${clientIp}`;
     if (isLicenseRateLimited(rateKey)) {
       res.status(429).json({
-        error: 'Troppi tentativi falliti nell’area gestione licenze. Attendi qualche minuto.',
+        error: 'Troppi tentativi falliti. Attendi qualche minuto prima di riprovare.',
       });
       return;
     }
 
-    // First-run bootstrap: if no operators and no master passcode exist yet, allow creating the initial admin
-    if (req.body?.setupAdmin && needsInitialSetup() && getVendorMasterPasscode().length === 0) {
-      const { username, displayName, password } = req.body.setupAdmin ?? {};
-      if (
-        typeof username !== 'string' ||
-        username.trim().length < 2 ||
-        typeof displayName !== 'string' ||
-        displayName.trim().length < 2 ||
-        typeof password !== 'string' ||
-        password.length < 6
-      ) {
-        res.status(400).json({
-          error: 'Inserisci nome amministratore, username e password (minimo 6 caratteri).',
-        });
-        return;
-      }
+    const username = typeof req.body?.username === 'string' ? req.body.username : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (req.body?.setup === true && !isLicenseSuperuserConfigured()) {
       try {
-        const operator = await db.createOperator({
-          username,
-          displayName,
-          role: 'admin',
-          password,
-        });
-        const token = signSessionToken({
-          operatorId: operator.id,
-          username: operator.username,
-          displayName: operator.displayName,
-          role: operator.role,
-        });
+        const result = setupInitialLicenseSuperuser(username, password);
         clearLicenseAttemptFailures(rateKey);
-        res.status(201).json({
-          token,
-          displayName: operator.displayName,
-          mode: 'admin',
-        });
+        res.status(201).json(result);
         return;
       } catch (err) {
+        recordLicenseAttemptFailure(rateKey);
         res.status(400).json({
-          error: err instanceof Error ? err.message : 'Errore creazione account amministratore.',
+          error: err instanceof Error ? err.message : 'Errore configurazione superuser.',
         });
         return;
       }
     }
 
-    const result = authenticateVendorManager({
-      masterPasscode: typeof req.body?.masterPasscode === 'string' ? req.body.masterPasscode : undefined,
-      username: typeof req.body?.username === 'string' ? req.body.username : undefined,
-      password: typeof req.body?.password === 'string' ? req.body.password : undefined,
-    });
-
+    const result = authenticateLicenseSuperuser(username, password);
     if (!result) {
       recordLicenseAttemptFailure(rateKey);
-      res.status(401).json({ error: 'Credenziali gestore licenze non valide.' });
+      res.status(401).json({ error: 'Credenziali superuser non valide.' });
       return;
     }
 
     clearLicenseAttemptFailures(rateKey);
     res.json(result);
+  });
+
+  app.post('/api/licenses/superuser-password', requireLicenseManager, (req: AuthenticatedRequest, res) => {
+    const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+    try {
+      rotateLicenseSuperuserPassword(currentPassword, newPassword);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Errore aggiornamento password superuser.',
+      });
+    }
   });
 
   app.post('/api/licenses/deactivate', requireLicenseManager, async (req: AuthenticatedRequest, res) => {

@@ -20,12 +20,11 @@ import type {
   LicenseStatus,
 } from '../shared/types';
 import {
-  authenticateCredentials,
   signSessionToken,
   verifySessionToken,
   type AuthenticatedRequest,
 } from './auth';
-import { db } from './db';
+import { db, hashPassword, verifyPassword } from './db';
 
 const LICENSE_RATE_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const LICENSE_MAX_ATTEMPTS_PER_WINDOW = 15;
@@ -46,8 +45,29 @@ function getLicenseSigningSecret(): string {
   return db.getOrCreateLicenseSigningSecret();
 }
 
-export function getVendorMasterPasscode(): string {
-  return (process.env.LICENSE_MASTER_PASSCODE || '').trim();
+export const LICENSE_SUPERUSER_OPERATOR_ID = 'op_license_superuser';
+
+export function getLicenseSuperuserUsername(): string {
+  const fromEnv = (process.env.LICENSE_SUPERUSER_USERNAME || 'superuser').trim().toLowerCase();
+  return fromEnv || 'superuser';
+}
+
+function getEnvLicenseSuperuserPassword(): string {
+  return (process.env.LICENSE_SUPERUSER_PASSWORD || '').trim();
+}
+
+export function isLicenseSuperuserEnvLocked(): boolean {
+  return getEnvLicenseSuperuserPassword().length > 0;
+}
+
+export function isLicenseSuperuserConfigured(): boolean {
+  return isLicenseSuperuserEnvLocked() || db.getLicenseSuperuserHash().length > 0;
+}
+
+function timingSafeTextEqual(a: string, b: string): boolean {
+  const ha = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const hb = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(ha, hb);
 }
 
 /**
@@ -279,8 +299,7 @@ export async function getLocalLicenseGateStatus(options?: {
   const installationId = db.getOrCreateInstallationId();
   const activeSerial = db.getActiveLicenseSerial();
   const remoteServerUrl = resolveRemoteLicenseServerUrl();
-  const vendorPasscodeConfigured = getVendorMasterPasscode().length > 0;
-  const hasOperators = db.getData().operators.length > 0;
+  const superuserConfigured = isLicenseSuperuserConfigured();
   const checkedAt = new Date().toISOString();
 
   const baseMeta = {
@@ -288,8 +307,7 @@ export async function getLocalLicenseGateStatus(options?: {
     hasActiveSerial: Boolean(activeSerial),
     activeSerialMasked: activeSerial ? maskSerialKey(activeSerial) : undefined,
     remoteServerConfigured: Boolean(remoteServerUrl),
-    vendorPasscodeConfigured,
-    hasOperators,
+    superuserConfigured,
     checkedAt,
   };
 
@@ -384,8 +402,7 @@ export async function activateLicenseOnThisInstallation(
   const normalized = normalizeSerialKey(rawSerialKey);
   const installationId = db.getOrCreateInstallationId();
   const remoteServerUrl = resolveRemoteLicenseServerUrl();
-  const vendorPasscodeConfigured = getVendorMasterPasscode().length > 0;
-  const hasOperators = db.getData().operators.length > 0;
+  const superuserConfigured = isLicenseSuperuserConfigured();
   const checkedAt = new Date().toISOString();
 
   if (!isValidSerialFormat(normalized)) {
@@ -400,8 +417,7 @@ export async function activateLicenseOnThisInstallation(
         : undefined,
       license: null,
       remoteServerConfigured: Boolean(remoteServerUrl),
-      vendorPasscodeConfigured,
-      hasOperators,
+      superuserConfigured,
       checkedAt,
     };
   }
@@ -442,8 +458,7 @@ export async function activateLicenseOnThisInstallation(
             : undefined,
           license: payload.license ?? null,
           remoteServerConfigured: true,
-          vendorPasscodeConfigured,
-          hasOperators,
+          superuserConfigured,
           checkedAt,
         };
       } finally {
@@ -461,8 +476,7 @@ export async function activateLicenseOnThisInstallation(
           : undefined,
         license: null,
         remoteServerConfigured: true,
-        vendorPasscodeConfigured,
-        hasOperators,
+        superuserConfigured,
         checkedAt,
       };
     }
@@ -490,8 +504,7 @@ export async function activateLicenseOnThisInstallation(
       : undefined,
     license: evaluation.summary ?? null,
     remoteServerConfigured: false,
-    vendorPasscodeConfigured,
-    hasOperators,
+    superuserConfigured,
     checkedAt,
   };
 }
@@ -648,45 +661,111 @@ export function updateExistingLicenseRecord(
 }
 
 /**
- * Authenticates a vendor/license manager via LICENSE_MASTER_PASSCODE or an active admin operator.
+ * Authenticates the sole programmer superuser allowed to manage commercial licenses.
+ * Shop operators (including shop admins) are never permitted here.
  */
-export function authenticateVendorManager(payload: {
-  masterPasscode?: string;
-  username?: string;
-  password?: string;
-}): { token: string; displayName: string; mode: 'master' | 'admin' } | null {
-  const configuredMaster = getVendorMasterPasscode();
-  if (configuredMaster.length > 0 && typeof payload.masterPasscode === 'string' && payload.masterPasscode.length > 0) {
-    const a = Buffer.from(payload.masterPasscode, 'utf8');
-    const b = Buffer.from(configuredMaster, 'utf8');
-    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
-      const token = signSessionToken({
-        operatorId: 'op_license_vendor',
-        username: 'vendor',
-        displayName: 'Gestore Licenze',
-        role: 'admin',
-      });
-      return { token, displayName: 'Gestore Licenze', mode: 'master' };
+export function authenticateLicenseSuperuser(
+  username: string,
+  password: string
+): { token: string; username: string; displayName: string; envLocked: boolean } | null {
+  if (typeof username !== 'string' || typeof password !== 'string' || !password) {
+    return null;
+  }
+  const expectedUsername = getLicenseSuperuserUsername();
+  const providedUsername = username.trim().toLowerCase();
+  if (!timingSafeTextEqual(providedUsername, expectedUsername)) {
+    return null;
+  }
+
+  const envPassword = getEnvLicenseSuperuserPassword();
+  let matched = false;
+  if (envPassword.length > 0) {
+    matched = timingSafeTextEqual(password, envPassword);
+  } else {
+    const storedHash = db.getLicenseSuperuserHash();
+    if (storedHash.length > 0) {
+      matched = verifyPassword(password, storedHash);
     }
   }
 
-  if (typeof payload.username === 'string' && typeof payload.password === 'string') {
-    const auth = authenticateCredentials(payload.username, payload.password);
-    if (auth && auth.operator.role === 'admin') {
-      return {
-        token: auth.token,
-        displayName: auth.operator.displayName,
-        mode: 'admin',
-      };
-    }
-  }
+  if (!matched) return null;
 
-  return null;
+  const token = signSessionToken({
+    operatorId: LICENSE_SUPERUSER_OPERATOR_ID,
+    username: expectedUsername,
+    displayName: 'Superuser Licenze',
+    role: 'admin',
+  });
+  return {
+    token,
+    username: expectedUsername,
+    displayName: 'Superuser Licenze',
+    envLocked: envPassword.length > 0,
+  };
 }
 
 /**
- * Middleware enforcing that the caller is an authenticated admin operator OR vendor license manager.
- * Allows managing licenses even before the local installation itself is activated.
+ * One-time bootstrap claim for fresh deployments when LICENSE_SUPERUSER_PASSWORD is not set
+ * and no scrypt hash has been saved in SQLite yet. Locks permanently once configured.
+ */
+export function setupInitialLicenseSuperuser(
+  username: string,
+  password: string
+): { token: string; username: string; displayName: string; envLocked: boolean } {
+  if (isLicenseSuperuserConfigured()) {
+    throw new Error('Account superuser già configurato.');
+  }
+  const expectedUsername = getLicenseSuperuserUsername();
+  const providedUsername = (username || '').trim().toLowerCase();
+  if (providedUsername !== expectedUsername) {
+    throw new Error(`Nome utente non valido. Usa "${expectedUsername}".`);
+  }
+  if (typeof password !== 'string' || password.length < 8) {
+    throw new Error('La password superuser deve contenere almeno 8 caratteri.');
+  }
+  const hash = hashPassword(password);
+  db.setLicenseSuperuserHash(hash);
+
+  const token = signSessionToken({
+    operatorId: LICENSE_SUPERUSER_OPERATOR_ID,
+    username: expectedUsername,
+    displayName: 'Superuser Licenze',
+    role: 'admin',
+  });
+  return {
+    token,
+    username: expectedUsername,
+    displayName: 'Superuser Licenze',
+    envLocked: false,
+  };
+}
+
+/**
+ * Allows the authenticated superuser to rotate the DB-stored password (unless overridden by env var).
+ */
+export function rotateLicenseSuperuserPassword(
+  currentPassword: string,
+  newPassword: string
+): void {
+  if (isLicenseSuperuserEnvLocked()) {
+    throw new Error(
+      'La password superuser è gestita tramite variabile ambiente LICENSE_SUPERUSER_PASSWORD sul server.'
+    );
+  }
+  const storedHash = db.getLicenseSuperuserHash();
+  if (!storedHash || !verifyPassword(currentPassword, storedHash)) {
+    throw new Error('Password attuale non corretta.');
+  }
+  if (typeof newPassword !== 'string' || newPassword.length < 8) {
+    throw new Error('La nuova password deve contenere almeno 8 caratteri.');
+  }
+  db.setLicenseSuperuserHash(hashPassword(newPassword));
+}
+
+/**
+ * Middleware strictly enforcing that ONLY the authenticated programmer superuser
+ * can view, create, modify, suspend, revoke, unbind, delete, or deactivate licenses.
+ * Shop operators (even with role === 'admin') are unconditionally blocked.
  */
 export function requireLicenseManager(
   req: AuthenticatedRequest,
@@ -695,33 +774,19 @@ export function requireLicenseManager(
 ): void {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Autenticazione gestore licenze richiesta.' });
+    res.status(401).json({ error: 'Autenticazione superuser richiesta.' });
     return;
   }
   const token = authHeader.slice('Bearer '.length).trim();
   const session = verifySessionToken(token);
-  if (!session || session.role !== 'admin') {
-    res.status(403).json({ error: 'Privilegi amministratore o gestore licenze richiesti.' });
+  if (!session || session.operatorId !== LICENSE_SUPERUSER_OPERATOR_ID) {
+    res.status(403).json({
+      error: 'Accesso negato: la gestione licenze è riservata esclusivamente al programmatore.',
+    });
     return;
   }
 
-  if (session.operatorId !== 'op_license_vendor' && session.operatorId !== 'op_env_admin') {
-    const liveOp = db.findOperatorById(session.operatorId);
-    if (!liveOp || !liveOp.active || liveOp.role !== 'admin') {
-      res.status(403).json({ error: 'Account amministratore non più attivo.' });
-      return;
-    }
-    req.operator = {
-      operatorId: liveOp.id,
-      username: liveOp.username,
-      displayName: liveOp.displayName,
-      role: liveOp.role,
-      exp: session.exp,
-    };
-  } else {
-    req.operator = session;
-  }
-
+  req.operator = session;
   next();
 }
 

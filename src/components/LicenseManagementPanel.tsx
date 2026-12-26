@@ -1357,7 +1357,7 @@ export function LicenseManagementPanel({
                   </div>
                   <div>• Sul tuo server venditore imposta (consigliato):</div>
                   <div className="pl-3 text-sky-700 dark:text-sky-400">
-                    LICENSE_SIGNING_SECRET=... &nbsp;|&nbsp; LICENSE_MASTER_PASSCODE=...
+                    LICENSE_SIGNING_SECRET=... &nbsp;|&nbsp; LICENSE_SUPERUSER_USERNAME=superuser &nbsp;|&nbsp; LICENSE_SUPERUSER_PASSWORD=...
                   </div>
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">

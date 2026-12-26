@@ -106,7 +106,15 @@ export interface StoredDatabase {
   ticketCountersByYear?: Record<string, number>;
 }
 
-const DEFAULT_NAS_BASE = path.resolve(process.cwd(), process.env.NAS_DB_DIR || 'nas-data');
+const DEFAULT_STORAGE_DIR_NAME = 'database';
+function resolveConfiguredNasBase(): string {
+  const rawEnv = (process.env.NAS_DB_DIR || '').trim();
+  const normalizedEnv = rawEnv.replace(/^\.[\\/]/, '').replace(/[\\/]+$/, '');
+  const effectiveDir =
+    !rawEnv || normalizedEnv === '00161100' ? DEFAULT_STORAGE_DIR_NAME : rawEnv;
+  return path.resolve(process.cwd(), effectiveDir);
+}
+const DEFAULT_NAS_BASE = resolveConfiguredNasBase();
 const SQLITE_DB_FILENAME = 'gestionale.db';
 
 function resolveConfinedNasDir(subfolder?: string): string {
@@ -987,7 +995,7 @@ export class LocalNasDatabase {
   }
 
   private listAvailableBackupFolders(): string[] {
-    const found = new Set<string>(['backups']);
+    const found = new Set<string>([DEFAULT_AUTO_BACKUP_SETTINGS.destinationFolder]);
     const configured = sanitizeBackupFolderPath(this.data.settings.autoBackup?.destinationFolder);
     found.add(configured);
 
@@ -2125,6 +2133,14 @@ export class LocalNasDatabase {
 
   public deleteLicense(id: string): boolean {
     return this.sqlite.deleteLicense(id);
+  }
+
+  public getLicenseSuperuserHash(): string {
+    return this.sqlite.getLicenseSuperuserHash();
+  }
+
+  public setLicenseSuperuserHash(hash: string): void {
+    this.sqlite.setLicenseSuperuserHash(hash);
   }
 }
 

@@ -147,7 +147,7 @@ async function apiFetch<T>(url: string, options: ApiFetchOptions = {}): Promise<
     const isPasswordCheckRoute =
       url.startsWith('/api/auth/login') ||
       url.startsWith('/api/auth/verify-admin-password') ||
-      url.startsWith('/api/licenses/vendor-auth');
+      url.startsWith('/api/licenses/superuser-auth');
     if (res.status === 401 && hadToken && !overrideToken && !isPasswordCheckRoute) {
       notifyUnauthorized();
     }
@@ -796,19 +796,28 @@ export const api = {
       body: JSON.stringify(options ?? {}),
     }),
 
-  vendorLicenseAuth: (payload: {
-    masterPasscode?: string;
-    username?: string;
-    password?: string;
-    setupAdmin?: { displayName: string; username: string; password: string };
+  superuserLicenseAuth: (payload: {
+    username: string;
+    password: string;
+    setup?: boolean;
   }) =>
-    apiFetch<{ token: string; displayName: string; mode: 'master' | 'admin' }>(
-      '/api/licenses/vendor-auth',
+    apiFetch<{ token: string; username: string; displayName: string; envLocked: boolean }>(
+      '/api/licenses/superuser-auth',
       {
         method: 'POST',
         body: JSON.stringify(payload),
       }
     ),
+
+  changeSuperuserLicensePassword: (
+    payload: { currentPassword: string; newPassword: string },
+    overrideToken: string
+  ) =>
+    apiFetch<{ ok: boolean }>('/api/licenses/superuser-password', {
+      method: 'POST',
+      overrideToken,
+      body: JSON.stringify(payload),
+    }),
 
   listLicenses: (overrideToken?: string) =>
     apiFetch<{ licenses: LicenseRecord[]; status: LicenseGateStatus }>('/api/admin/licenses', {

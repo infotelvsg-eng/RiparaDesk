@@ -728,8 +728,7 @@ export interface LicenseGateStatus {
   activeSerialMasked?: string;
   license?: ActiveLicenseSummary | null;
   remoteServerConfigured: boolean;
-  vendorPasscodeConfigured: boolean;
-  hasOperators: boolean;
+  superuserConfigured: boolean;
   checkedAt: string;
 }
 

@@ -34,7 +34,7 @@
 
 5. DOVE VENGONO SALVATI I DATI
    - I dati del gestionale vengono salvati sul PC principale dentro la cartella
-     "nas-data" (o nella sottocartella configurata in Impostazioni).
+     "database" (o nella sottocartella configurata in Impostazioni).
    - Se vuoi salvare su una cartella di rete NAS, crea un file ".env" in questa
      cartella copiando ".env.example" e imposta NAS_DB_DIR con il percorso desiderato.
 

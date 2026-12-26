@@ -57,6 +57,7 @@ import { ConfirmDialog } from './components/ConfirmDialog';
 import { DashboardView, type DashboardTargetSection } from './components/DashboardView';
 import { DesktopUpdateBanner } from './components/DesktopUpdateBanner';
 import { ElementColorInspector } from './components/ElementColorInspector';
+import { HiddenLicenseConsoleModal } from './components/HiddenLicenseConsoleModal';
 import { IncompleteAcceptanceDialog } from './components/IncompleteAcceptanceDialog';
 import { LicenseActivationScreen } from './components/LicenseActivationScreen';
 import { MobilePhotoCapturePage } from './components/MobilePhotoCapturePage';
@@ -1658,13 +1659,13 @@ function AuthenticatedApp() {
     );
   }
 
-  if (licenseStatus && !licenseStatus.valid) {
-    return (
-      <LicenseActivationScreen
-        shopName={shopTitle}
-        licenseStatus={licenseStatus}
-        onActivated={(nextStatus) => {
-          setLicenseStatus(nextStatus);
+  const hiddenLicenseConsole = (
+    <HiddenLicenseConsoleModal
+      shopName={shopTitle}
+      licenseStatus={licenseStatus}
+      onLicenseStatusChanged={(nextStatus) => {
+        handleLicenseStatusChanged(nextStatus);
+        if (nextStatus.valid) {
           api
             .getAuthStatus()
             .then((res) => {
@@ -1674,19 +1675,46 @@ function AuthenticatedApp() {
             .catch(() => {
               // keep existing pre-auth state
             });
-        }}
-      />
+        }
+      }}
+    />
+  );
+
+  if (licenseStatus && !licenseStatus.valid) {
+    return (
+      <>
+        <LicenseActivationScreen
+          shopName={shopTitle}
+          licenseStatus={licenseStatus}
+          onActivated={(nextStatus) => {
+            setLicenseStatus(nextStatus);
+            api
+              .getAuthStatus()
+              .then((res) => {
+                setNeedsSetup(res.needsSetup);
+                setShopTitle(res.shopName || 'RiparaSoft');
+              })
+              .catch(() => {
+                // keep existing pre-auth state
+              });
+          }}
+        />
+        {hiddenLicenseConsole}
+      </>
     );
   }
 
   if (!operator || !token || !settings) {
     return (
-      <AuthScreen
-        needsSetup={needsSetup}
-        shopName={shopTitle}
-        sessionNotice={sessionNotice}
-        onAuthenticated={handleAuthenticated}
-      />
+      <>
+        <AuthScreen
+          needsSetup={needsSetup}
+          shopName={shopTitle}
+          sessionNotice={sessionNotice}
+          onAuthenticated={handleAuthenticated}
+        />
+        {hiddenLicenseConsole}
+      </>
     );
   }
 
@@ -1723,6 +1751,7 @@ function AuthenticatedApp() {
         themeMode={activeTheme.mode}
         onToggleQuickTheme={handleToggleQuickTheme}
         operator={operator}
+        activeLicense={licenseStatus?.license ?? null}
         onLogout={() => {
           guardIncompleteAcceptance(() => {
             handleLogout();
@@ -1951,10 +1980,10 @@ function AuthenticatedApp() {
         }}
         onDatabaseRestored={loadWorkspaceData}
         onDeleteOperator={handleDeleteOperator}
-        licenseStatus={licenseStatus}
-        onLicenseStatusChanged={handleLicenseStatusChanged}
         onClose={() => setThemeModalOpen(false)}
       />
+
+      {hiddenLicenseConsole}
 
       <ConfirmDialog
         open={Boolean(deleteDialog)}

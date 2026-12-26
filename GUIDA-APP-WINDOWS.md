@@ -4,7 +4,7 @@ Il progetto è configurato come applicazione desktop Windows nativa (Electron + 
 
 ## Dove vengono salvati i dati su Windows
 Tutti i dati (`gestionale.db`, allegati, firme e backup) vengono salvati in:
-`%APPDATA%\RiparaDesk\nas-data`
+`%APPDATA%\RiparaDesk\database`
 
 Questa cartella è separata dalla cartella di installazione del programma: **gli aggiornamenti online e le reinstallazioni non cancellano mai le tue schede, i clienti o le impostazioni**.
 

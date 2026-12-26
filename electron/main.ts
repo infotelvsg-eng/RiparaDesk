@@ -30,9 +30,11 @@ let currentUpdateStatus: DesktopUpdateStatus = {
 
 function getPersistentDataDir(): string {
   const customEnv = (process.env.NAS_DB_DIR || '').trim();
-  const target = customEnv
-    ? path.resolve(customEnv)
-    : path.join(app.getPath('userData'), 'nas-data');
+  const normalizedEnv = customEnv.replace(/^\.[\\/]/, '').replace(/[\\/]+$/, '');
+  const effectiveEnv = normalizedEnv === '00161100' ? '' : customEnv;
+  const target = effectiveEnv
+    ? path.resolve(effectiveEnv)
+    : path.join(app.getPath('userData'), 'database');
   fs.mkdirSync(target, { recursive: true });
   return target;
 }

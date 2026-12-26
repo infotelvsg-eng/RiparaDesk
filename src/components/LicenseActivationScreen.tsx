@@ -4,16 +4,11 @@ import {
   Check,
   Copy,
   KeyRound,
-  Lock,
-  LogOut,
   ShieldCheck,
-  UserCheck,
-  X,
 } from 'lucide-react';
 import { formatSerialKeyInput, isValidSerialFormat } from '../../shared/license';
 import type { LicenseGateStatus } from '../../shared/types';
 import { api } from '../utils/api';
-import { LicenseManagementPanel } from './LicenseManagementPanel';
 
 interface LicenseActivationScreenProps {
   shopName: string;
@@ -31,23 +26,6 @@ export function LicenseActivationScreen({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [copiedId, setCopiedId] = useState(false);
-
-  // Vendor / Admin serial management modal state (token kept strictly in React memory)
-  const [vendorModalOpen, setVendorModalOpen] = useState(false);
-  const [vendorToken, setVendorToken] = useState<string | null>(null);
-  const [vendorDisplayName, setVendorDisplayName] = useState('');
-  const [vendorAuthTab, setVendorAuthTab] = useState<'master' | 'admin' | 'setup'>(() => {
-    if (licenseStatus.vendorPasscodeConfigured) return 'master';
-    if (!licenseStatus.hasOperators) return 'setup';
-    return 'admin';
-  });
-
-  const [masterPasscode, setMasterPasscode] = useState('');
-  const [adminUsername, setAdminUsername] = useState('');
-  const [adminPassword, setAdminPassword] = useState('');
-  const [setupDisplayName, setSetupDisplayName] = useState('');
-  const [vendorAuthError, setVendorAuthError] = useState('');
-  const [vendorAuthBusy, setVendorAuthBusy] = useState(false);
 
   const handleActivateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -82,50 +60,6 @@ export function LicenseActivationScreen({
     } catch {
       // ignore clipboard errors
     }
-  };
-
-  const handleVendorAuthSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setVendorAuthError('');
-    setVendorAuthBusy(true);
-    try {
-      let res: { token: string; displayName: string; mode: 'master' | 'admin' };
-      if (vendorAuthTab === 'master') {
-        res = await api.vendorLicenseAuth({ masterPasscode });
-      } else if (vendorAuthTab === 'setup') {
-        res = await api.vendorLicenseAuth({
-          setupAdmin: {
-            displayName: setupDisplayName.trim(),
-            username: adminUsername.trim(),
-            password: adminPassword,
-          },
-        });
-      } else {
-        res = await api.vendorLicenseAuth({
-          username: adminUsername.trim(),
-          password: adminPassword,
-        });
-      }
-      setVendorToken(res.token);
-      setVendorDisplayName(res.displayName);
-      setMasterPasscode('');
-      setAdminPassword('');
-    } catch (err) {
-      setVendorAuthError(
-        err instanceof Error ? err.message : 'Credenziali gestore licenze non valide.'
-      );
-    } finally {
-      setVendorAuthBusy(false);
-    }
-  };
-
-  const closeVendorModal = () => {
-    setVendorModalOpen(false);
-    setVendorToken(null);
-    setVendorDisplayName('');
-    setVendorAuthError('');
-    setMasterPasscode('');
-    setAdminPassword('');
   };
 
   const statusTone =
@@ -243,8 +177,8 @@ export function LicenseActivationScreen({
           </button>
         </form>
 
-        {/* Installation ID & Vendor Console link */}
-        <div className="mt-6 space-y-3 border-t border-slate-100 dark:border-slate-800 pt-5">
+        {/* Installation ID box for customer support */}
+        <div className="mt-6 border-t border-slate-100 dark:border-slate-800 pt-5">
           <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/60 px-3 py-2">
             <div className="min-w-0">
               <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
@@ -272,254 +206,11 @@ export function LicenseActivationScreen({
               )}
             </button>
           </div>
-
-          <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <span>Sei il titolare o il venditore del software?</span>
-            <button
-              type="button"
-              onClick={() => setVendorModalOpen(true)}
-              className="inline-flex items-center gap-1 font-semibold text-[var(--app-accent)] hover:underline"
-            >
-              <Lock className="h-3.5 w-3.5" />
-              <span>Area Venditore / Gestione Seriali</span>
-            </button>
-          </div>
+          <p className="mt-2.5 text-center text-[11px] text-slate-500 dark:text-slate-400">
+            Per ottenere o rinnovare il tuo codice seriale contatta il fornitore del software.
+          </p>
         </div>
       </div>
-
-      {/* Vendor / Admin Serial Management Modal */}
-      {vendorModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 sm:p-6 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Area Venditore e Gestione Seriali"
-        >
-          <div
-            className={`flex max-h-[92vh] w-full flex-col overflow-hidden rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 shadow-2xl ${
-              vendorToken ? 'max-w-5xl' : 'max-w-md'
-            }`}
-          >
-            {/* Modal Header */}
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-5 py-4">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--app-accent-soft)] text-[var(--app-accent)]">
-                  <KeyRound className="h-4 w-4" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    Area Venditore — Gestione Licenze e Seriali
-                  </h2>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {vendorToken
-                      ? `Autenticato come ${vendorDisplayName}`
-                      : 'Accedi per generare, associare o attivare seriali clienti'}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                {vendorToken && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setVendorToken(null);
-                      setVendorDisplayName('');
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-                  >
-                    <LogOut className="h-3.5 w-3.5" />
-                    <span>Esci</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={closeVendorModal}
-                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200"
-                  aria-label="Chiudi finestra"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            {/* Modal Body */}
-            <div className="overflow-y-auto p-5">
-              {!vendorToken ? (
-                <div className="space-y-4">
-                  {/* Auth mode switcher */}
-                  {(licenseStatus.vendorPasscodeConfigured || !licenseStatus.hasOperators) && (
-                    <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 p-1 text-xs">
-                      {licenseStatus.vendorPasscodeConfigured && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setVendorAuthTab('master');
-                            setVendorAuthError('');
-                          }}
-                          className={`rounded-md px-3 py-1.5 font-semibold transition-colors ${
-                            vendorAuthTab === 'master'
-                              ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
-                              : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                          }`}
-                        >
-                          Codice Master
-                        </button>
-                      )}
-                      {!licenseStatus.hasOperators && !licenseStatus.vendorPasscodeConfigured && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setVendorAuthTab('setup');
-                            setVendorAuthError('');
-                          }}
-                          className={`rounded-md px-3 py-1.5 font-semibold transition-colors ${
-                            vendorAuthTab === 'setup'
-                              ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
-                              : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                          }`}
-                        >
-                          Primo Amministratore
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setVendorAuthTab('admin');
-                          setVendorAuthError('');
-                        }}
-                        className={`rounded-md px-3 py-1.5 font-semibold transition-colors ${
-                          vendorAuthTab === 'admin'
-                            ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
-                            : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                        }`}
-                      >
-                        Login Admin
-                      </button>
-                    </div>
-                  )}
-
-                  {vendorAuthTab === 'setup' && (
-                    <div className="rounded-lg border border-[var(--app-accent-soft-border)] bg-[var(--app-accent-soft)] px-3.5 py-2.5 text-xs text-[var(--app-accent-soft-text)]">
-                      Prima installazione: crea l’account Amministratore per accedere subito alla console di generazione seriali e attivare questa copia.
-                    </div>
-                  )}
-
-                  <form onSubmit={handleVendorAuthSubmit} className="space-y-3.5">
-                    {vendorAuthTab === 'master' ? (
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                          Master Passcode Venditore
-                        </label>
-                        <input
-                          type="password"
-                          required
-                          autoFocus
-                          value={masterPasscode}
-                          onChange={(e) => setMasterPasscode(e.target.value)}
-                          placeholder="Inserisci LICENSE_MASTER_PASSCODE"
-                          className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-[var(--app-accent)] focus:outline-none"
-                        />
-                      </div>
-                    ) : (
-                      <>
-                        {vendorAuthTab === 'setup' && (
-                          <div>
-                            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                              Nome e Cognome Amministratore
-                            </label>
-                            <input
-                              type="text"
-                              required
-                              autoFocus
-                              value={setupDisplayName}
-                              onChange={(e) => setSetupDisplayName(e.target.value)}
-                              placeholder="es. Titolare Negozio"
-                              className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-[var(--app-accent)] focus:outline-none"
-                            />
-                          </div>
-                        )}
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                            Username Amministratore
-                          </label>
-                          <input
-                            type="text"
-                            required
-                            autoFocus={vendorAuthTab === 'admin'}
-                            data-preserve-case="true"
-                            value={adminUsername}
-                            onChange={(e) => setAdminUsername(e.target.value)}
-                            placeholder="es. admin"
-                            className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-[var(--app-accent)] focus:outline-none"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                            Password Amministratore
-                          </label>
-                          <input
-                            type="password"
-                            required
-                            minLength={vendorAuthTab === 'setup' ? 6 : 1}
-                            value={adminPassword}
-                            onChange={(e) => setAdminPassword(e.target.value)}
-                            placeholder={
-                              vendorAuthTab === 'setup'
-                                ? 'Minimo 6 caratteri'
-                                : 'Inserisci password'
-                            }
-                            className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-[var(--app-accent)] focus:outline-none"
-                          />
-                        </div>
-                      </>
-                    )}
-
-                    {vendorAuthError && (
-                      <div
-                        role="alert"
-                        className="rounded-lg border border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/60 px-3 py-2 text-xs font-medium text-red-700 dark:text-red-300"
-                      >
-                        {vendorAuthError}
-                      </div>
-                    )}
-
-                    <button
-                      type="submit"
-                      disabled={vendorAuthBusy}
-                      className="flex w-full items-center justify-center gap-2 rounded-lg bg-[var(--app-accent)] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[var(--app-accent-hover)] disabled:opacity-60"
-                    >
-                      {vendorAuthTab === 'setup' ? (
-                        <UserCheck className="h-4 w-4" />
-                      ) : (
-                        <Lock className="h-4 w-4" />
-                      )}
-                      <span>
-                        {vendorAuthBusy
-                          ? 'Verifica...'
-                          : vendorAuthTab === 'setup'
-                            ? 'Crea Amministratore e Apri Console'
-                            : 'Accedi alla Gestione Seriali'}
-                      </span>
-                    </button>
-                  </form>
-                </div>
-              ) : (
-                <LicenseManagementPanel
-                  isAdmin
-                  shopName={shopName}
-                  vendorToken={vendorToken}
-                  initialStatus={licenseStatus}
-                  onLicenseStatusChanged={(nextStatus) => {
-                    if (nextStatus.valid) {
-                      onActivated(nextStatus);
-                    }
-                  }}
-                />
-              )}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

@@ -286,7 +286,7 @@ export function DesktopAppPanel() {
                 <strong>Compilazione diretta su un PC Windows:</strong> esegui <code className="rounded bg-white/80 dark:bg-slate-900/80 px-1.5 py-0.5 font-mono">npm install</code> e poi <code className="rounded bg-white/80 dark:bg-slate-900/80 px-1.5 py-0.5 font-mono">npm run dist:win</code> per ottenere il setup nella cartella <code className="rounded bg-white/80 dark:bg-slate-900/80 px-1.5 py-0.5 font-mono">release/</code>.
               </li>
               <li>
-                <strong>Dati al sicuro e stampanti dirette:</strong> sull’app Windows installata il database SQLite resta al sicuro nella cartella utente (<code className="rounded bg-white/80 dark:bg-slate-900/80 px-1.5 py-0.5 font-mono">%APPDATA%\RiparaDesk\nas-data</code>), tutte le stampanti Windows vengono rilevate in automatico e gli aggiornamenti si scaricano online con un clic.
+                <strong>Dati al sicuro e stampanti dirette:</strong> sull’app Windows installata il database SQLite resta al sicuro nella cartella utente (<code className="rounded bg-white/80 dark:bg-slate-900/80 px-1.5 py-0.5 font-mono">%APPDATA%\RiparaDesk\database</code>), tutte le stampanti Windows vengono rilevate in automatico e gli aggiornamenti si scaricano online con un clic.
               </li>
             </ol>
           </div>

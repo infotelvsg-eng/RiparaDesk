@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Crown,
   FileSpreadsheet,
   Loader2,
   LogOut,
@@ -21,7 +22,15 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import {
+  computeEffectiveLicenseStatus,
+  getLicenseDaysRemaining,
+  getLicensePlanLabel,
+  LICENSE_STATUS_META,
+  maskSerialKey,
+} from '../../shared/license';
 import type {
+  ActiveLicenseSummary,
   AppThemeMode,
   ConnectedStation,
   Operator,
@@ -55,6 +64,7 @@ interface AppSidebarProps {
   themeMode: AppThemeMode;
   onToggleQuickTheme: () => void;
   operator: Operator;
+  activeLicense?: ActiveLicenseSummary | null;
   onLogout: () => void;
   stations: ConnectedStation[];
   wsConnected: boolean;
@@ -91,6 +101,7 @@ export function AppSidebar({
   themeMode,
   onToggleQuickTheme,
   operator,
+  activeLicense,
   onLogout,
   stations,
   wsConnected,
@@ -101,20 +112,26 @@ export function AppSidebar({
   isCustomersActive = false,
 }: AppSidebarProps) {
   const [stationsOpen, setStationsOpen] = useState(false);
+  const [licenseOpen, setLicenseOpen] = useState(false);
 
   useEffect(() => {
-    if (!stationsOpen) return;
+    if (!stationsOpen && !licenseOpen) return;
     const handleOutside = (e: MouseEvent) => {
       if (
         e.target instanceof Element &&
-        e.target.closest('[data-testid="topbar-active-stations"]')
+        (e.target.closest('[data-testid="topbar-active-stations"]') ||
+          e.target.closest('[data-testid="sidebar-active-license"]'))
       ) {
         return;
       }
       setStationsOpen(false);
+      setLicenseOpen(false);
     };
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setStationsOpen(false);
+      if (e.key === 'Escape') {
+        setStationsOpen(false);
+        setLicenseOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('keydown', handleKey);
@@ -122,10 +139,57 @@ export function AppSidebar({
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleKey);
     };
-  }, [stationsOpen]);
+  }, [stationsOpen, licenseOpen]);
 
   const isDark = themeMode === 'scuro';
   const onlineCount = Math.max(1, stations.length);
+
+  const licenseInfo = activeLicense
+    ? (() => {
+        const planLabel = getLicensePlanLabel(activeLicense.plan);
+        const maskedSerial = maskSerialKey(activeLicense.serialKey);
+        const effStatus = computeEffectiveLicenseStatus(activeLicense);
+        const statusMeta = LICENSE_STATUS_META[effStatus];
+        const daysRemaining = getLicenseDaysRemaining(activeLicense.expiresAt);
+        const formatIsoDate = (iso?: string) => {
+          const raw = (iso || '').slice(0, 10);
+          return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw.split('-').reverse().join('/') : '';
+        };
+        const expiryFormatted = formatIsoDate(activeLicense.expiresAt);
+        const activatedFormatted = formatIsoDate(activeLicense.activatedAt);
+        const holderLabel = activeLicense.customerCompany?.trim()
+          ? `${activeLicense.customerName} · ${activeLicense.customerCompany.trim()}`
+          : activeLicense.customerName;
+        const expiryCompact = expiryFormatted
+          ? daysRemaining !== null && daysRemaining >= 0 && daysRemaining <= 30
+            ? `Scad. ${expiryFormatted} (${daysRemaining}g)`
+            : `Scad. ${expiryFormatted}`
+          : 'A vita';
+        const tooltip = [
+          `Licenza ${planLabel} (${statusMeta.label})`,
+          `Intestatario: ${holderLabel}`,
+          `Seriale: ${maskedSerial}`,
+          expiryFormatted
+            ? `Scadenza: ${expiryFormatted}${
+                daysRemaining !== null && daysRemaining >= 0 ? ` (${daysRemaining} giorni)` : ''
+              }`
+            : 'Durata: Licenza a vita',
+          `Postazioni: ${activeLicense.activeInstallations}/${activeLicense.maxActivations}`,
+        ].join(' · ');
+
+        return {
+          planLabel,
+          maskedSerial,
+          statusMeta,
+          daysRemaining,
+          expiryFormatted,
+          activatedFormatted,
+          holderLabel,
+          expiryCompact,
+          tooltip,
+        };
+      })()
+    : null;
 
   const navItems: NavItemConfig[] = [
     {
@@ -459,16 +523,20 @@ export function AppSidebar({
         {/* Bottom utility stack — ordered from bottom up:
             1 (bottom-most): Icona impostazioni (+ Rubrica, sync indicator, comprimi barra)
             2: Amministratore + Esci
-            3: Online / Postazioni attive */}
+            3: Licenza in uso (gold)
+            4: Online / Postazioni attive */}
         <div
           data-testid="sidebar-bottom-utilities"
           className="shrink-0 space-y-1.5 border-t border-slate-200 dark:border-slate-800 p-2"
         >
-          {/* 3rd from bottom: Online / Postazioni attive */}
+          {/* 4th from bottom: Online / Postazioni attive */}
           <div className="relative w-full" data-testid="topbar-active-stations">
             <button
               type="button"
-              onClick={() => setStationsOpen((prev) => !prev)}
+              onClick={() => {
+                setLicenseOpen(false);
+                setStationsOpen((prev) => !prev);
+              }}
               aria-expanded={stationsOpen}
               aria-haspopup="true"
               title={`Postazioni attive · ${wsConnected ? `${onlineCount} online` : 'Riconnessione'}`}
@@ -554,6 +622,156 @@ export function AppSidebar({
               </div>
             )}
           </div>
+
+          {/* 3rd from bottom: Licenza in uso (Gold) */}
+          {activeLicense && licenseInfo && (
+            <div className="relative w-full" data-testid="sidebar-active-license">
+              <button
+                type="button"
+                data-preserve-surface="true"
+                onClick={() => {
+                  setStationsOpen(false);
+                  setLicenseOpen((prev) => !prev);
+                }}
+                aria-expanded={licenseOpen}
+                aria-haspopup="true"
+                aria-label={`Informazioni licenza in uso: ${licenseInfo.planLabel}`}
+                title={licenseInfo.tooltip}
+                className={`w-full rounded-lg border border-amber-400/80 dark:border-amber-500/55 bg-gradient-to-br from-amber-50 via-yellow-50/95 to-amber-100/90 dark:from-amber-950/75 dark:via-yellow-950/50 dark:to-amber-900/55 text-left text-amber-950 dark:text-amber-100 shadow-xs transition-colors hover:border-amber-500 dark:hover:border-amber-400 ${
+                  isCollapsed
+                    ? 'flex h-8 items-center justify-center px-1'
+                    : 'flex flex-col gap-0.5 px-2 py-1.5'
+                }`}
+              >
+                {isCollapsed ? (
+                  <Crown
+                    className="h-4 w-4 text-amber-600 dark:text-amber-400"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="flex min-w-0 items-center gap-1">
+                        <Crown
+                          className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+                          aria-hidden="true"
+                        />
+                        <span className="truncate text-[10.5px] font-bold uppercase tracking-wide text-amber-900 dark:text-amber-200">
+                          {licenseInfo.planLabel}
+                        </span>
+                      </span>
+                      <span className="shrink-0 font-mono text-[10px] font-semibold tabular-nums text-amber-800/90 dark:text-amber-300/90">
+                        {activeLicense.activeInstallations}/{activeLicense.maxActivations} PC
+                      </span>
+                    </div>
+
+                    <div className="truncate text-[11px] font-semibold leading-tight text-amber-950 dark:text-amber-50">
+                      {licenseInfo.holderLabel}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-1 text-[10px] leading-tight text-amber-800 dark:text-amber-300">
+                      <span className="truncate font-mono">{licenseInfo.maskedSerial}</span>
+                      <span className="shrink-0 font-medium whitespace-nowrap">
+                        {licenseInfo.expiryCompact}
+                      </span>
+                    </div>
+                  </>
+                )}
+              </button>
+
+              {licenseOpen && (
+                <div
+                  role="region"
+                  aria-label="Dettagli licenza in uso"
+                  data-preserve-surface="true"
+                  className="absolute bottom-full left-0 z-50 mb-1.5 w-64 rounded-xl border border-amber-400/80 dark:border-amber-500/50 bg-gradient-to-br from-amber-50 via-white to-yellow-50/90 dark:from-slate-900 dark:via-amber-950/40 dark:to-slate-900 p-3 shadow-xl lg:bottom-0 lg:left-full lg:mb-0 lg:ml-2 lg:w-72"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b border-amber-200/80 dark:border-amber-800/60 pb-2">
+                    <span className="flex items-center gap-1.5 text-xs font-bold text-amber-950 dark:text-amber-100">
+                      <Crown
+                        className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
+                        aria-hidden="true"
+                      />
+                      <span>Licenza in uso</span>
+                    </span>
+                    <span className="rounded-md border border-amber-300/90 dark:border-amber-600/60 bg-amber-100/90 dark:bg-amber-900/60 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 dark:text-amber-200">
+                      {licenseInfo.statusMeta.label}
+                    </span>
+                  </div>
+
+                  <dl className="mt-2.5 space-y-1.5 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <dt className="shrink-0 text-amber-800/80 dark:text-amber-300/80">Piano</dt>
+                      <dd className="text-right font-semibold text-amber-950 dark:text-amber-50">
+                        {licenseInfo.planLabel}
+                      </dd>
+                    </div>
+                    <div className="flex items-start justify-between gap-2">
+                      <dt className="shrink-0 text-amber-800/80 dark:text-amber-300/80">
+                        Intestatario
+                      </dt>
+                      <dd className="text-right font-semibold text-amber-950 dark:text-amber-50">
+                        {activeLicense.customerName}
+                      </dd>
+                    </div>
+                    {activeLicense.customerCompany?.trim() && (
+                      <div className="flex items-start justify-between gap-2">
+                        <dt className="shrink-0 text-amber-800/80 dark:text-amber-300/80">
+                          Azienda
+                        </dt>
+                        <dd className="text-right font-medium text-amber-950 dark:text-amber-100">
+                          {activeLicense.customerCompany.trim()}
+                        </dd>
+                      </div>
+                    )}
+                    <div className="flex items-start justify-between gap-2">
+                      <dt className="shrink-0 text-amber-800/80 dark:text-amber-300/80">Seriale</dt>
+                      <dd className="text-right font-mono text-[11px] font-semibold text-amber-900 dark:text-amber-200">
+                        {licenseInfo.maskedSerial}
+                      </dd>
+                    </div>
+                    <div className="flex items-start justify-between gap-2">
+                      <dt className="shrink-0 text-amber-800/80 dark:text-amber-300/80">
+                        Scadenza
+                      </dt>
+                      <dd className="text-right font-medium text-amber-950 dark:text-amber-100">
+                        {licenseInfo.expiryFormatted ? (
+                          <>
+                            {licenseInfo.expiryFormatted}
+                            {licenseInfo.daysRemaining !== null && licenseInfo.daysRemaining >= 0 && (
+                              <span className="ml-1 text-[11px] text-amber-700 dark:text-amber-300">
+                                ({licenseInfo.daysRemaining}g)
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          'Licenza a vita'
+                        )}
+                      </dd>
+                    </div>
+                    {licenseInfo.activatedFormatted && (
+                      <div className="flex items-start justify-between gap-2">
+                        <dt className="shrink-0 text-amber-800/80 dark:text-amber-300/80">
+                          Attivata il
+                        </dt>
+                        <dd className="text-right font-mono text-[11px] text-amber-900 dark:text-amber-200">
+                          {licenseInfo.activatedFormatted}
+                        </dd>
+                      </div>
+                    )}
+                    <div className="flex items-start justify-between gap-2">
+                      <dt className="shrink-0 text-amber-800/80 dark:text-amber-300/80">
+                        Postazioni
+                      </dt>
+                      <dd className="text-right font-mono font-semibold tabular-nums text-amber-950 dark:text-amber-50">
+                        {activeLicense.activeInstallations} / {activeLicense.maxActivations}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* 2nd from bottom: Amministratore + Esci */}
           <div

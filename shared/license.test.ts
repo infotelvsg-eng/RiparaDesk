@@ -126,3 +126,75 @@ test('exportLicensesToCsv escapes spreadsheet formula injection and formats deli
   assert.ok(msg.includes(lic.serialKey));
   assert.ok(msg.includes('31/12/2026'));
 });
+
+test('authenticateLicenseSuperuser and requireLicenseManager strictly allow only programmer superuser tokens', async () => {
+  const {
+    LICENSE_SUPERUSER_OPERATOR_ID,
+    authenticateLicenseSuperuser,
+    requireLicenseManager,
+  } = await import('../server/licenseService');
+  const { signSessionToken } = await import('../server/auth');
+
+  const prevUser = process.env.LICENSE_SUPERUSER_USERNAME;
+  const prevPass = process.env.LICENSE_SUPERUSER_PASSWORD;
+  process.env.LICENSE_SUPERUSER_USERNAME = 'superuser';
+  process.env.LICENSE_SUPERUSER_PASSWORD = 'test-programmer-secret-99';
+
+  try {
+    // Valid superuser credentials succeed
+    const okAuth = authenticateLicenseSuperuser('superuser', 'test-programmer-secret-99');
+    assert.ok(okAuth);
+    assert.equal(okAuth?.username, 'superuser');
+
+    // Wrong username or wrong password fail
+    assert.equal(authenticateLicenseSuperuser('admin', 'test-programmer-secret-99'), null);
+    assert.equal(authenticateLicenseSuperuser('superuser', 'wrong-password'), null);
+
+    // Middleware permits superuser token
+    let nextCalled = false;
+    let statusCode = 200;
+    const mockRes = {
+      status(code: number) {
+        statusCode = code;
+        return this;
+      },
+      json() {
+        return this;
+      },
+    };
+    requireLicenseManager(
+      { headers: { authorization: `Bearer ${okAuth!.token}` } } as never,
+      mockRes as never,
+      () => {
+        nextCalled = true;
+      }
+    );
+    assert.equal(nextCalled, true);
+    assert.equal(statusCode, 200);
+
+    // Middleware blocks regular shop admin operator tokens (even with role='admin')
+    const shopAdminToken = signSessionToken({
+      operatorId: 'op_shop_admin_1',
+      username: 'admin',
+      displayName: 'Titolare Negozio',
+      role: 'admin',
+    });
+    nextCalled = false;
+    statusCode = 200;
+    requireLicenseManager(
+      { headers: { authorization: `Bearer ${shopAdminToken}` } } as never,
+      mockRes as never,
+      () => {
+        nextCalled = true;
+      }
+    );
+    assert.equal(nextCalled, false);
+    assert.equal(statusCode, 403);
+    assert.notEqual('op_shop_admin_1', LICENSE_SUPERUSER_OPERATOR_ID);
+  } finally {
+    if (prevUser === undefined) delete process.env.LICENSE_SUPERUSER_USERNAME;
+    else process.env.LICENSE_SUPERUSER_USERNAME = prevUser;
+    if (prevPass === undefined) delete process.env.LICENSE_SUPERUSER_PASSWORD;
+    else process.env.LICENSE_SUPERUSER_PASSWORD = prevPass;
+  }
+});
