@@ -2142,6 +2142,14 @@ export class LocalNasDatabase {
   public setLicenseSuperuserHash(hash: string): void {
     this.sqlite.setLicenseSuperuserHash(hash);
   }
+
+  public getLicenseGateSuspended(): boolean | null {
+    return this.sqlite.getLicenseGateSuspended();
+  }
+
+  public setLicenseGateSuspended(suspended: boolean): void {
+    this.sqlite.setLicenseGateSuspended(suspended);
+  }
 }
 
 export function hashPassword(password: string): string {

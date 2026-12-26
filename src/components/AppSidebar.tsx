@@ -65,6 +65,7 @@ interface AppSidebarProps {
   onToggleQuickTheme: () => void;
   operator: Operator;
   activeLicense?: ActiveLicenseSummary | null;
+  licenseGateSuspended?: boolean;
   onLogout: () => void;
   stations: ConnectedStation[];
   wsConnected: boolean;
@@ -102,6 +103,7 @@ export function AppSidebar({
   onToggleQuickTheme,
   operator,
   activeLicense,
+  licenseGateSuspended = false,
   onLogout,
   stations,
   wsConnected,
@@ -624,7 +626,7 @@ export function AppSidebar({
           </div>
 
           {/* 3rd from bottom: Licenza in uso (Gold) */}
-          {activeLicense && licenseInfo && (
+          {activeLicense && licenseInfo ? (
             <div className="relative w-full" data-testid="sidebar-active-license">
               <button
                 type="button"
@@ -771,7 +773,45 @@ export function AppSidebar({
                 </div>
               )}
             </div>
-          )}
+          ) : licenseGateSuspended ? (
+            <div
+              data-testid="sidebar-active-license"
+              data-preserve-surface="true"
+              title="Licenza: verifica seriale sospesa in modalità progettazione"
+              className={`w-full rounded-lg border border-amber-400/80 dark:border-amber-500/55 bg-gradient-to-br from-amber-50 via-yellow-50/95 to-amber-100/90 dark:from-amber-950/75 dark:via-yellow-950/50 dark:to-amber-900/55 text-amber-950 dark:text-amber-100 shadow-xs ${
+                isCollapsed
+                  ? 'flex h-8 items-center justify-center px-1'
+                  : 'flex flex-col gap-0.5 px-2 py-1.5'
+              }`}
+            >
+              {isCollapsed ? (
+                <Crown
+                  className="h-4 w-4 text-amber-600 dark:text-amber-400"
+                  aria-hidden="true"
+                />
+              ) : (
+                <>
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="flex min-w-0 items-center gap-1">
+                      <Crown
+                        className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate text-[10.5px] font-bold uppercase tracking-wide text-amber-900 dark:text-amber-200">
+                        Licenza
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-[9.5px] font-semibold text-amber-800/90 dark:text-amber-300/90">
+                      Sospesa
+                    </span>
+                  </div>
+                  <div className="truncate text-[10.5px] font-medium leading-tight text-amber-900/90 dark:text-amber-200/90">
+                    Modalità progettazione
+                  </div>
+                </>
+              )}
+            </div>
+          ) : null}
 
           {/* 2nd from bottom: Amministratore + Esci */}
           <div

@@ -721,6 +721,7 @@ export interface ActiveLicenseSummary {
 
 export interface LicenseGateStatus {
   valid: boolean;
+  gateSuspended?: boolean;
   reason?: 'missing' | 'not_found' | 'invalid_format' | 'suspended' | 'revoked' | 'expired' | 'limit_reached' | 'remote_error';
   message?: string;
   installationId: string;

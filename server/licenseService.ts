@@ -64,6 +64,30 @@ export function isLicenseSuperuserConfigured(): boolean {
   return isLicenseSuperuserEnvLocked() || db.getLicenseSuperuserHash().length > 0;
 }
 
+/**
+ * Controls whether the startup serial-key access gate is temporarily suspended.
+ * Precedence: LICENSE_GATE_SUSPENDED env var -> persisted SQLite setting -> default (true during design phase).
+ */
+export function isLicenseGateSuspended(): boolean {
+  const rawEnv = (process.env.LICENSE_GATE_SUSPENDED || '').trim().toLowerCase();
+  if (rawEnv === 'false' || rawEnv === '0' || rawEnv === 'no') return false;
+  if (rawEnv === 'true' || rawEnv === '1' || rawEnv === 'yes') return true;
+  const stored = db.getLicenseGateSuspended();
+  if (stored !== null) return stored;
+  return true;
+}
+
+export function setLicenseGateSuspended(suspended: boolean): void {
+  const rawEnv = (process.env.LICENSE_GATE_SUSPENDED || '').trim();
+  if (rawEnv.length > 0) {
+    throw new Error(
+      'Lo stato del blocco seriale è gestito tramite variabile ambiente LICENSE_GATE_SUSPENDED sul server.'
+    );
+  }
+  db.setLicenseGateSuspended(suspended);
+  invalidateRemoteLicenseCache();
+}
+
 function timingSafeTextEqual(a: string, b: string): boolean {
   const ha = crypto.createHash('sha256').update(a, 'utf8').digest();
   const hb = crypto.createHash('sha256').update(b, 'utf8').digest();
@@ -300,10 +324,12 @@ export async function getLocalLicenseGateStatus(options?: {
   const activeSerial = db.getActiveLicenseSerial();
   const remoteServerUrl = resolveRemoteLicenseServerUrl();
   const superuserConfigured = isLicenseSuperuserConfigured();
+  const gateSuspended = isLicenseGateSuspended();
   const checkedAt = new Date().toISOString();
 
   const baseMeta = {
     installationId,
+    gateSuspended,
     hasActiveSerial: Boolean(activeSerial),
     activeSerialMasked: activeSerial ? maskSerialKey(activeSerial) : undefined,
     remoteServerConfigured: Boolean(remoteServerUrl),
@@ -312,6 +338,14 @@ export async function getLocalLicenseGateStatus(options?: {
   };
 
   if (!activeSerial) {
+    if (gateSuspended) {
+      return {
+        ...baseMeta,
+        valid: true,
+        message: 'Verifica seriale temporaneamente sospesa (modalità progettazione).',
+        license: null,
+      };
+    }
     return {
       ...baseMeta,
       valid: false,
@@ -330,7 +364,15 @@ export async function getLocalLicenseGateStatus(options?: {
       remoteVerifyCache.installationId === installationId &&
       nowMs < remoteVerifyCache.expiresAtMs
     ) {
-      return { ...remoteVerifyCache.status, checkedAt };
+      const cached = { ...remoteVerifyCache.status, gateSuspended, checkedAt };
+      if (gateSuspended && !cached.valid) {
+        return {
+          ...cached,
+          valid: true,
+          message: 'Verifica seriale temporaneamente sospesa (modalità progettazione).',
+        };
+      }
+      return cached;
     }
 
     try {
@@ -353,17 +395,21 @@ export async function getLocalLicenseGateStatus(options?: {
           message?: string;
           license?: ActiveLicenseSummary | null;
         };
+        const rawValid = Boolean(resp.ok && payload.valid);
         const status: LicenseGateStatus = {
           ...baseMeta,
-          valid: Boolean(resp.ok && payload.valid),
-          reason: payload.reason,
-          message: payload.message,
+          valid: rawValid || gateSuspended,
+          reason: rawValid ? undefined : payload.reason,
+          message:
+            !rawValid && gateSuspended
+              ? 'Verifica seriale temporaneamente sospesa (modalità progettazione).'
+              : payload.message,
           license: payload.license ?? null,
         };
         remoteVerifyCache = {
           serialKey: activeSerial,
           installationId,
-          status,
+          status: { ...status, valid: rawValid },
           expiresAtMs: nowMs + REMOTE_VERIFY_CACHE_TTL_MS,
         };
         return status;
@@ -373,9 +419,11 @@ export async function getLocalLicenseGateStatus(options?: {
     } catch {
       return {
         ...baseMeta,
-        valid: false,
-        reason: 'remote_error',
-        message: 'Impossibile verificare la licenza con il server centrale. Controlla la connessione.',
+        valid: gateSuspended,
+        reason: gateSuspended ? undefined : 'remote_error',
+        message: gateSuspended
+          ? 'Verifica seriale temporaneamente sospesa (modalità progettazione).'
+          : 'Impossibile verificare la licenza con il server centrale. Controlla la connessione.',
         license: null,
       };
     }
@@ -385,6 +433,16 @@ export async function getLocalLicenseGateStatus(options?: {
   const evaluation = evaluateLicenseRecordForInstallation(record, installationId, {
     bindIfAllowed: false,
   });
+
+  if (!evaluation.valid && gateSuspended) {
+    return {
+      ...baseMeta,
+      valid: true,
+      reason: evaluation.reason,
+      message: 'Verifica seriale temporaneamente sospesa (modalità progettazione).',
+      license: evaluation.summary ?? null,
+    };
+  }
 
   return {
     ...baseMeta,

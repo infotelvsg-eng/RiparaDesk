@@ -140,6 +140,7 @@ import {
   requireActiveLicense,
   requireLicenseManager,
   rotateLicenseSuperuserPassword,
+  setLicenseGateSuspended,
   setupInitialLicenseSuperuser,
   updateExistingLicenseRecord,
 } from './server/licenseService';
@@ -554,6 +555,19 @@ async function startServer() {
     invalidateRemoteLicenseCache();
     const status = await getLocalLicenseGateStatus();
     res.json(status);
+  });
+
+  app.post('/api/licenses/gate', requireLicenseManager, async (req: AuthenticatedRequest, res) => {
+    const suspended = Boolean(req.body?.suspended);
+    try {
+      setLicenseGateSuspended(suspended);
+      const status = await getLocalLicenseGateStatus();
+      res.json(status);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Errore aggiornamento stato blocco seriale.',
+      });
+    }
   });
 
   // Commercial License & Serial Management API (admin / vendor only)

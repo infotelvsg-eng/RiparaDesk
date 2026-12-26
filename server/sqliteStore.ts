@@ -1228,6 +1228,17 @@ export class SqliteStore {
     this.setMeta('license_superuser_password_hash', hash.trim());
   }
 
+  public getLicenseGateSuspended(): boolean | null {
+    const raw = (this.getMeta('license_gate_suspended') || '').trim();
+    if (raw === '1') return true;
+    if (raw === '0') return false;
+    return null;
+  }
+
+  public setLicenseGateSuspended(suspended: boolean): void {
+    this.setMeta('license_gate_suspended', suspended ? '1' : '0');
+  }
+
   public close(): void {
     try {
       this.conn.exec('PRAGMA wal_checkpoint(TRUNCATE);');

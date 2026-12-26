@@ -1752,6 +1752,7 @@ function AuthenticatedApp() {
         onToggleQuickTheme={handleToggleQuickTheme}
         operator={operator}
         activeLicense={licenseStatus?.license ?? null}
+        licenseGateSuspended={Boolean(licenseStatus?.gateSuspended)}
         onLogout={() => {
           guardIncompleteAcceptance(() => {
             handleLogout();

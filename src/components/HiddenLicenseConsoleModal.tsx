@@ -4,6 +4,8 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  PauseCircle,
+  PlayCircle,
   Shield,
   X,
 } from 'lucide-react';
@@ -49,6 +51,8 @@ export function HiddenLicenseConsoleModal({
   const [pwdBusy, setPwdBusy] = useState(false);
   const [pwdError, setPwdError] = useState('');
   const [pwdSuccess, setPwdSuccess] = useState('');
+  const [gateBusy, setGateBusy] = useState(false);
+  const [gateError, setGateError] = useState('');
 
   useEffect(() => {
     setLiveStatus(licenseStatus);
@@ -174,6 +178,24 @@ export function HiddenLicenseConsoleModal({
       setPwdError(err instanceof Error ? err.message : 'Errore aggiornamento password.');
     } finally {
       setPwdBusy(false);
+    }
+  };
+
+  const handleToggleGate = async () => {
+    if (!superuserToken || gateBusy) return;
+    setGateBusy(true);
+    setGateError('');
+    try {
+      const nextSuspended = !Boolean(liveStatus?.gateSuspended);
+      const nextStatus = await api.setLicenseGateSuspended(nextSuspended, superuserToken);
+      setLiveStatus(nextStatus);
+      onLicenseStatusChanged(nextStatus);
+    } catch (err) {
+      setGateError(
+        err instanceof Error ? err.message : 'Errore aggiornamento blocco seriale.'
+      );
+    } finally {
+      setGateBusy(false);
     }
   };
 
@@ -411,6 +433,63 @@ export function HiddenLicenseConsoleModal({
                   </div>
                 </form>
               )}
+
+              {/* Startup serial gate toggle (programmer superuser only) */}
+              <div
+                className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${
+                  liveStatus?.gateSuspended
+                    ? 'border-amber-300 dark:border-amber-700/70 bg-amber-50/90 dark:bg-amber-950/35'
+                    : 'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/25'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-slate-100">
+                    <span>Richiesta seriale all’avvio:</span>
+                    <span
+                      className={`rounded-md px-1.5 py-0.5 text-[11px] font-bold ${
+                        liveStatus?.gateSuspended
+                          ? 'bg-amber-200/80 dark:bg-amber-900/70 text-amber-950 dark:text-amber-200'
+                          : 'bg-emerald-200/80 dark:bg-emerald-900/70 text-emerald-950 dark:text-emerald-200'
+                      }`}
+                    >
+                      {liveStatus?.gateSuspended ? 'Sospesa (Progettazione)' : 'Attiva'}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                    {liveStatus?.gateSuspended
+                      ? 'L’accesso all’app è momentaneamente libero senza seriale. Riattiva il blocco prima della distribuzione.'
+                      : 'L’app richiede un codice seriale valido prima di consentire l’accesso agli utenti.'}
+                  </p>
+                  {gateError && (
+                    <p className="mt-1 text-[11px] font-medium text-red-600 dark:text-red-400">
+                      {gateError}
+                    </p>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={gateBusy}
+                  onClick={handleToggleGate}
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-60 ${
+                    liveStatus?.gateSuspended
+                      ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                      : 'border border-amber-400 dark:border-amber-600 bg-amber-100 dark:bg-amber-900/50 text-amber-950 dark:text-amber-100 hover:bg-amber-200 dark:hover:bg-amber-900/80'
+                  }`}
+                >
+                  {liveStatus?.gateSuspended ? (
+                    <>
+                      <PlayCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{gateBusy ? 'Aggiornamento...' : 'Riattiva blocco seriale'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <PauseCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{gateBusy ? 'Aggiornamento...' : 'Sospendi blocco seriale'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
 
               <LicenseManagementPanel
                 isAdmin

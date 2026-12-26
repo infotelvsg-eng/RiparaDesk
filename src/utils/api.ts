@@ -819,6 +819,13 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  setLicenseGateSuspended: (suspended: boolean, overrideToken: string) =>
+    apiFetch<LicenseGateStatus>('/api/licenses/gate', {
+      method: 'POST',
+      overrideToken,
+      body: JSON.stringify({ suspended }),
+    }),
+
   listLicenses: (overrideToken?: string) =>
     apiFetch<{ licenses: LicenseRecord[]; status: LicenseGateStatus }>('/api/admin/licenses', {
       overrideToken,
