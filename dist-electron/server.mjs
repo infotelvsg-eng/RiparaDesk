@@ -1,4 +1,4 @@
-import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);
+import { createRequire as __createRequire } from 'node:module'; import { fileURLToPath as __fileURLToPath } from 'node:url'; import { dirname as __pathDirname } from 'node:path'; const require = __createRequire(import.meta.url); const __filename = __fileURLToPath(import.meta.url); const __dirname = __pathDirname(__filename);
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -39,7 +39,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 var require_main = __commonJS({
   "node_modules/dotenv/lib/main.js"(exports, module) {
     var fs8 = __require("fs");
-    var path7 = __require("path");
+    var path8 = __require("path");
     var os6 = __require("os");
     var crypto10 = __require("crypto");
     var TIPS = [
@@ -178,7 +178,7 @@ var require_main = __commonJS({
           possibleVaultPath = options.path.endsWith(".vault") ? options.path : `${options.path}.vault`;
         }
       } else {
-        possibleVaultPath = path7.resolve(process.cwd(), ".env.vault");
+        possibleVaultPath = path8.resolve(process.cwd(), ".env.vault");
       }
       if (fs8.existsSync(possibleVaultPath)) {
         return possibleVaultPath;
@@ -186,7 +186,7 @@ var require_main = __commonJS({
       return null;
     }
     function _resolveHome(envPath) {
-      return envPath[0] === "~" ? path7.join(os6.homedir(), envPath.slice(1)) : envPath;
+      return envPath[0] === "~" ? path8.join(os6.homedir(), envPath.slice(1)) : envPath;
     }
     function _configVault(options) {
       const debug = parseBoolean(process.env.DOTENV_CONFIG_DEBUG || options && options.debug);
@@ -203,7 +203,7 @@ var require_main = __commonJS({
       return { parsed };
     }
     function configDotenv(options) {
-      const dotenvPath = path7.resolve(process.cwd(), ".env");
+      const dotenvPath = path8.resolve(process.cwd(), ".env");
       let encoding = "utf8";
       let processEnv = process.env;
       if (options && options.processEnv != null) {
@@ -231,13 +231,13 @@ var require_main = __commonJS({
       }
       let lastError;
       const parsedAll = {};
-      for (const path8 of optionPaths) {
+      for (const path9 of optionPaths) {
         try {
-          const parsed = DotenvModule.parse(fs8.readFileSync(path8, { encoding }));
+          const parsed = DotenvModule.parse(fs8.readFileSync(path9, { encoding }));
           DotenvModule.populate(parsedAll, parsed, options);
         } catch (e) {
           if (debug) {
-            _debug(`failed to load ${path8} ${e.message}`);
+            _debug(`failed to load ${path9} ${e.message}`);
           }
           lastError = e;
         }
@@ -250,7 +250,7 @@ var require_main = __commonJS({
         const shortPaths = [];
         for (const filePath of optionPaths) {
           try {
-            const relative = path7.relative(process.cwd(), filePath);
+            const relative = path8.relative(process.cwd(), filePath);
             shortPaths.push(relative);
           } catch (e) {
             if (debug) {
@@ -14463,11 +14463,11 @@ var require_mime_types = __commonJS({
       }
       return exts[0];
     }
-    function lookup(path7) {
-      if (!path7 || typeof path7 !== "string") {
+    function lookup(path8) {
+      if (!path8 || typeof path8 !== "string") {
         return false;
       }
-      var extension3 = extname("x." + path7).toLowerCase().substr(1);
+      var extension3 = extname("x." + path8).toLowerCase().substr(1);
       if (!extension3) {
         return false;
       }
@@ -18627,7 +18627,7 @@ var require_path_to_regexp = __commonJS({
   "node_modules/path-to-regexp/index.js"(exports, module) {
     module.exports = pathToRegexp;
     var MATCHING_GROUP_REGEXP = /\\.|\((?:\?<(.*?)>)?(?!\?)/g;
-    function pathToRegexp(path7, keys, options) {
+    function pathToRegexp(path8, keys, options) {
       options = options || {};
       keys = keys || [];
       var strict = options.strict;
@@ -18641,8 +18641,8 @@ var require_path_to_regexp = __commonJS({
       var pos = 0;
       var backtrack = "";
       var m;
-      if (path7 instanceof RegExp) {
-        while (m = MATCHING_GROUP_REGEXP.exec(path7.source)) {
+      if (path8 instanceof RegExp) {
+        while (m = MATCHING_GROUP_REGEXP.exec(path8.source)) {
           if (m[0][0] === "\\") continue;
           keys.push({
             name: m[1] || name++,
@@ -18650,18 +18650,18 @@ var require_path_to_regexp = __commonJS({
             offset: m.index
           });
         }
-        return path7;
+        return path8;
       }
-      if (Array.isArray(path7)) {
-        path7 = path7.map(function(value) {
+      if (Array.isArray(path8)) {
+        path8 = path8.map(function(value) {
           return pathToRegexp(value, keys, options).source;
         });
-        return new RegExp(path7.join("|"), flags);
+        return new RegExp(path8.join("|"), flags);
       }
-      if (typeof path7 !== "string") {
+      if (typeof path8 !== "string") {
         throw new TypeError("path must be a string, array of strings, or regular expression");
       }
-      path7 = path7.replace(
+      path8 = path8.replace(
         /\\.|(\/)?(\.)?:(\w+)(\(.*?\))?(\*)?(\?)?|[.*]|\/\(/g,
         function(match, slash, format, key, capture, star, optional, offset) {
           if (match[0] === "\\") {
@@ -18678,7 +18678,7 @@ var require_path_to_regexp = __commonJS({
           if (slash || format) {
             backtrack = "";
           } else {
-            backtrack += path7.slice(pos, offset);
+            backtrack += path8.slice(pos, offset);
           }
           pos = offset + match.length;
           if (match === "*") {
@@ -18708,7 +18708,7 @@ var require_path_to_regexp = __commonJS({
           return result;
         }
       );
-      while (m = MATCHING_GROUP_REGEXP.exec(path7)) {
+      while (m = MATCHING_GROUP_REGEXP.exec(path8)) {
         if (m[0][0] === "\\") continue;
         if (keysOffset + i === keys.length || keys[keysOffset + i].offset > m.index) {
           keys.splice(keysOffset + i, 0, {
@@ -18720,13 +18720,13 @@ var require_path_to_regexp = __commonJS({
         }
         i++;
       }
-      path7 += strict ? "" : path7[path7.length - 1] === "/" ? "?" : "/?";
+      path8 += strict ? "" : path8[path8.length - 1] === "/" ? "?" : "/?";
       if (end) {
-        path7 += "$";
-      } else if (path7[path7.length - 1] !== "/") {
-        path7 += lookahead ? "(?=/|$)" : "(?:/|$)";
+        path8 += "$";
+      } else if (path8[path8.length - 1] !== "/") {
+        path8 += lookahead ? "(?=/|$)" : "(?:/|$)";
       }
-      return new RegExp("^" + path7, flags);
+      return new RegExp("^" + path8, flags);
     }
   }
 });
@@ -18739,19 +18739,19 @@ var require_layer = __commonJS({
     var debug = require_src()("express:router:layer");
     var hasOwnProperty = Object.prototype.hasOwnProperty;
     module.exports = Layer;
-    function Layer(path7, options, fn) {
+    function Layer(path8, options, fn) {
       if (!(this instanceof Layer)) {
-        return new Layer(path7, options, fn);
+        return new Layer(path8, options, fn);
       }
-      debug("new %o", path7);
+      debug("new %o", path8);
       var opts = options || {};
       this.handle = fn;
       this.name = fn.name || "<anonymous>";
       this.params = void 0;
       this.path = void 0;
-      this.regexp = pathRegexp(path7, this.keys = [], opts);
-      this.regexp.fast_star = path7 === "*";
-      this.regexp.fast_slash = path7 === "/" && opts.end === false;
+      this.regexp = pathRegexp(path8, this.keys = [], opts);
+      this.regexp.fast_star = path8 === "*";
+      this.regexp.fast_slash = path8 === "/" && opts.end === false;
     }
     Layer.prototype.handle_error = function handle_error(error, req, res, next) {
       var fn = this.handle;
@@ -18775,20 +18775,20 @@ var require_layer = __commonJS({
         next(err);
       }
     };
-    Layer.prototype.match = function match(path7) {
+    Layer.prototype.match = function match(path8) {
       var match2;
-      if (path7 != null) {
+      if (path8 != null) {
         if (this.regexp.fast_slash) {
           this.params = {};
           this.path = "";
           return true;
         }
         if (this.regexp.fast_star) {
-          this.params = { "0": decode_param(path7) };
-          this.path = path7;
+          this.params = { "0": decode_param(path8) };
+          this.path = path8;
           return true;
         }
-        match2 = this.regexp.exec(path7);
+        match2 = this.regexp.exec(path8);
       }
       if (!match2) {
         this.params = void 0;
@@ -18881,10 +18881,10 @@ var require_route = __commonJS({
     var slice = Array.prototype.slice;
     var toString = Object.prototype.toString;
     module.exports = Route;
-    function Route(path7) {
-      this.path = path7;
+    function Route(path8) {
+      this.path = path8;
       this.stack = [];
-      debug("new %o", path7);
+      debug("new %o", path8);
       this.methods = {};
     }
     Route.prototype._handles_method = function _handles_method(method) {
@@ -19096,8 +19096,8 @@ var require_router = __commonJS({
         if (++sync > 100) {
           return setImmediate(next, err);
         }
-        var path7 = getPathname(req);
-        if (path7 == null) {
+        var path8 = getPathname(req);
+        if (path8 == null) {
           return done(layerError);
         }
         var layer;
@@ -19105,7 +19105,7 @@ var require_router = __commonJS({
         var route;
         while (match !== true && idx < stack.length) {
           layer = stack[idx++];
-          match = matchLayer(layer, path7);
+          match = matchLayer(layer, path8);
           route = layer.route;
           if (typeof match !== "boolean") {
             layerError = layerError || match;
@@ -19143,18 +19143,18 @@ var require_router = __commonJS({
           } else if (route) {
             layer.handle_request(req, res, next);
           } else {
-            trim_prefix(layer, layerError, layerPath, path7);
+            trim_prefix(layer, layerError, layerPath, path8);
           }
           sync = 0;
         });
       }
-      function trim_prefix(layer, layerError, layerPath, path7) {
+      function trim_prefix(layer, layerError, layerPath, path8) {
         if (layerPath.length !== 0) {
-          if (layerPath !== path7.slice(0, layerPath.length)) {
+          if (layerPath !== path8.slice(0, layerPath.length)) {
             next(layerError);
             return;
           }
-          var c = path7[layerPath.length];
+          var c = path8[layerPath.length];
           if (c && c !== "/" && c !== ".") return next(layerError);
           debug("trim prefix (%s) from url %s", layerPath, req.url);
           removed = layerPath;
@@ -19232,7 +19232,7 @@ var require_router = __commonJS({
     };
     proto.use = function use(fn) {
       var offset = 0;
-      var path7 = "/";
+      var path8 = "/";
       if (typeof fn !== "function") {
         var arg = fn;
         while (Array.isArray(arg) && arg.length !== 0) {
@@ -19240,7 +19240,7 @@ var require_router = __commonJS({
         }
         if (typeof arg !== "function") {
           offset = 1;
-          path7 = fn;
+          path8 = fn;
         }
       }
       var callbacks = flatten(slice.call(arguments, offset));
@@ -19252,8 +19252,8 @@ var require_router = __commonJS({
         if (typeof fn !== "function") {
           throw new TypeError("Router.use() requires a middleware function but got a " + gettype(fn));
         }
-        debug("use %o %s", path7, fn.name || "<anonymous>");
-        var layer = new Layer(path7, {
+        debug("use %o %s", path8, fn.name || "<anonymous>");
+        var layer = new Layer(path8, {
           sensitive: this.caseSensitive,
           strict: false,
           end: false
@@ -19263,9 +19263,9 @@ var require_router = __commonJS({
       }
       return this;
     };
-    proto.route = function route(path7) {
-      var route2 = new Route(path7);
-      var layer = new Layer(path7, {
+    proto.route = function route(path8) {
+      var route2 = new Route(path8);
+      var layer = new Layer(path8, {
         sensitive: this.caseSensitive,
         strict: this.strict,
         end: true
@@ -19275,8 +19275,8 @@ var require_router = __commonJS({
       return route2;
     };
     methods.concat("all").forEach(function(method) {
-      proto[method] = function(path7) {
-        var route = this.route(path7);
+      proto[method] = function(path8) {
+        var route = this.route(path8);
         route[method].apply(route, slice.call(arguments, 1));
         return this;
       };
@@ -19312,9 +19312,9 @@ var require_router = __commonJS({
       }
       return toString.call(obj).replace(objectRegExp, "$1");
     }
-    function matchLayer(layer, path7) {
+    function matchLayer(layer, path8) {
       try {
-        return layer.match(path7);
+        return layer.match(path8);
       } catch (err) {
         return err;
       }
@@ -19432,13 +19432,13 @@ var require_view = __commonJS({
   "node_modules/express/lib/view.js"(exports, module) {
     "use strict";
     var debug = require_src()("express:view");
-    var path7 = __require("path");
+    var path8 = __require("path");
     var fs8 = __require("fs");
-    var dirname = path7.dirname;
-    var basename = path7.basename;
-    var extname = path7.extname;
-    var join = path7.join;
-    var resolve = path7.resolve;
+    var dirname = path8.dirname;
+    var basename = path8.basename;
+    var extname = path8.extname;
+    var join = path8.join;
+    var resolve = path8.resolve;
     module.exports = View;
     function View(name, options) {
       var opts = options || {};
@@ -19467,17 +19467,17 @@ var require_view = __commonJS({
       this.path = this.lookup(fileName);
     }
     View.prototype.lookup = function lookup(name) {
-      var path8;
+      var path9;
       var roots = [].concat(this.root);
       debug('lookup "%s"', name);
-      for (var i = 0; i < roots.length && !path8; i++) {
+      for (var i = 0; i < roots.length && !path9; i++) {
         var root = roots[i];
         var loc = resolve(root, name);
         var dir = dirname(loc);
         var file = basename(loc);
-        path8 = this.resolve(dir, file);
+        path9 = this.resolve(dir, file);
       }
-      return path8;
+      return path9;
     };
     View.prototype.render = function render(options, callback) {
       debug('render "%s"', this.path);
@@ -19485,21 +19485,21 @@ var require_view = __commonJS({
     };
     View.prototype.resolve = function resolve2(dir, file) {
       var ext = this.ext;
-      var path8 = join(dir, file);
-      var stat = tryStat(path8);
+      var path9 = join(dir, file);
+      var stat = tryStat(path9);
       if (stat && stat.isFile()) {
-        return path8;
+        return path9;
       }
-      path8 = join(dir, basename(file, ext), "index" + ext);
-      stat = tryStat(path8);
+      path9 = join(dir, basename(file, ext), "index" + ext);
+      stat = tryStat(path9);
       if (stat && stat.isFile()) {
-        return path8;
+        return path9;
       }
     };
-    function tryStat(path8) {
-      debug('stat "%s"', path8);
+    function tryStat(path9) {
+      debug('stat "%s"', path9);
       try {
-        return fs8.statSync(path8);
+        return fs8.statSync(path9);
       } catch (e) {
         return void 0;
       }
@@ -19853,7 +19853,7 @@ var require_types = __commonJS({
 // node_modules/mime/mime.js
 var require_mime = __commonJS({
   "node_modules/mime/mime.js"(exports, module) {
-    var path7 = __require("path");
+    var path8 = __require("path");
     var fs8 = __require("fs");
     function Mime() {
       this.types = /* @__PURE__ */ Object.create(null);
@@ -19883,8 +19883,8 @@ var require_mime = __commonJS({
       this.define(map);
       this._loading = null;
     };
-    Mime.prototype.lookup = function(path8, fallback) {
-      var ext = path8.replace(/^.*[\.\/\\]/, "").toLowerCase();
+    Mime.prototype.lookup = function(path9, fallback) {
+      var ext = path9.replace(/^.*[\.\/\\]/, "").toLowerCase();
       return this.types[ext] || fallback || this.default_type;
     };
     Mime.prototype.extension = function(mimeType) {
@@ -20118,28 +20118,28 @@ var require_send = __commonJS({
     var ms = require_ms2();
     var onFinished = require_on_finished();
     var parseRange = require_range_parser();
-    var path7 = __require("path");
+    var path8 = __require("path");
     var statuses = require_statuses();
     var Stream = __require("stream");
     var util = __require("util");
-    var extname = path7.extname;
-    var join = path7.join;
-    var normalize = path7.normalize;
-    var resolve = path7.resolve;
-    var sep = path7.sep;
+    var extname = path8.extname;
+    var join = path8.join;
+    var normalize = path8.normalize;
+    var resolve = path8.resolve;
+    var sep = path8.sep;
     var BYTES_RANGE_REGEXP = /^ *bytes=/;
     var MAX_MAXAGE = 60 * 60 * 24 * 365 * 1e3;
     var UP_PATH_REGEXP = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
     module.exports = send;
     module.exports.mime = mime;
-    function send(req, path8, options) {
-      return new SendStream(req, path8, options);
+    function send(req, path9, options) {
+      return new SendStream(req, path9, options);
     }
-    function SendStream(req, path8, options) {
+    function SendStream(req, path9, options) {
       Stream.call(this);
       var opts = options || {};
       this.options = opts;
-      this.path = path8;
+      this.path = path9;
       this.req = req;
       this._acceptRanges = opts.acceptRanges !== void 0 ? Boolean(opts.acceptRanges) : true;
       this._cacheControl = opts.cacheControl !== void 0 ? Boolean(opts.cacheControl) : true;
@@ -20185,8 +20185,8 @@ var require_send = __commonJS({
       this._index = index2;
       return this;
     }, "send.index: pass index as option");
-    SendStream.prototype.root = function root(path8) {
-      this._root = resolve(String(path8));
+    SendStream.prototype.root = function root(path9) {
+      this._root = resolve(String(path9));
       debug("root %s", this._root);
       return this;
     };
@@ -20299,10 +20299,10 @@ var require_send = __commonJS({
       var lastModified = this.res.getHeader("Last-Modified");
       return parseHttpDate(lastModified) <= parseHttpDate(ifRange);
     };
-    SendStream.prototype.redirect = function redirect(path8) {
+    SendStream.prototype.redirect = function redirect(path9) {
       var res = this.res;
       if (hasListeners(this, "directory")) {
-        this.emit("directory", res, path8);
+        this.emit("directory", res, path9);
         return;
       }
       if (this.hasTrailingSlash()) {
@@ -20322,42 +20322,42 @@ var require_send = __commonJS({
     SendStream.prototype.pipe = function pipe(res) {
       var root = this._root;
       this.res = res;
-      var path8 = decode(this.path);
-      if (path8 === -1) {
+      var path9 = decode(this.path);
+      if (path9 === -1) {
         this.error(400);
         return res;
       }
-      if (~path8.indexOf("\0")) {
+      if (~path9.indexOf("\0")) {
         this.error(400);
         return res;
       }
       var parts;
       if (root !== null) {
-        if (path8) {
-          path8 = normalize("." + sep + path8);
+        if (path9) {
+          path9 = normalize("." + sep + path9);
         }
-        if (UP_PATH_REGEXP.test(path8)) {
-          debug('malicious path "%s"', path8);
+        if (UP_PATH_REGEXP.test(path9)) {
+          debug('malicious path "%s"', path9);
           this.error(403);
           return res;
         }
-        parts = path8.split(sep);
-        path8 = normalize(join(root, path8));
+        parts = path9.split(sep);
+        path9 = normalize(join(root, path9));
       } else {
-        if (UP_PATH_REGEXP.test(path8)) {
-          debug('malicious path "%s"', path8);
+        if (UP_PATH_REGEXP.test(path9)) {
+          debug('malicious path "%s"', path9);
           this.error(403);
           return res;
         }
-        parts = normalize(path8).split(sep);
-        path8 = resolve(path8);
+        parts = normalize(path9).split(sep);
+        path9 = resolve(path9);
       }
       if (containsDotFile(parts)) {
         var access = this._dotfiles;
         if (access === void 0) {
           access = parts[parts.length - 1][0] === "." ? this._hidden ? "allow" : "ignore" : "allow";
         }
-        debug('%s dotfile "%s"', access, path8);
+        debug('%s dotfile "%s"', access, path9);
         switch (access) {
           case "allow":
             break;
@@ -20371,13 +20371,13 @@ var require_send = __commonJS({
         }
       }
       if (this._index.length && this.hasTrailingSlash()) {
-        this.sendIndex(path8);
+        this.sendIndex(path9);
         return res;
       }
-      this.sendFile(path8);
+      this.sendFile(path9);
       return res;
     };
-    SendStream.prototype.send = function send2(path8, stat) {
+    SendStream.prototype.send = function send2(path9, stat) {
       var len = stat.size;
       var options = this.options;
       var opts = {};
@@ -20389,9 +20389,9 @@ var require_send = __commonJS({
         this.headersAlreadySent();
         return;
       }
-      debug('pipe "%s"', path8);
-      this.setHeader(path8, stat);
-      this.type(path8);
+      debug('pipe "%s"', path9);
+      this.setHeader(path9, stat);
+      this.type(path9);
       if (this.isConditionalGET()) {
         if (this.isPreconditionFailure()) {
           this.error(412);
@@ -20440,26 +20440,26 @@ var require_send = __commonJS({
         res.end();
         return;
       }
-      this.stream(path8, opts);
+      this.stream(path9, opts);
     };
-    SendStream.prototype.sendFile = function sendFile(path8) {
+    SendStream.prototype.sendFile = function sendFile(path9) {
       var i = 0;
       var self = this;
-      debug('stat "%s"', path8);
-      fs8.stat(path8, function onstat(err, stat) {
-        if (err && err.code === "ENOENT" && !extname(path8) && path8[path8.length - 1] !== sep) {
+      debug('stat "%s"', path9);
+      fs8.stat(path9, function onstat(err, stat) {
+        if (err && err.code === "ENOENT" && !extname(path9) && path9[path9.length - 1] !== sep) {
           return next(err);
         }
         if (err) return self.onStatError(err);
-        if (stat.isDirectory()) return self.redirect(path8);
-        self.emit("file", path8, stat);
-        self.send(path8, stat);
+        if (stat.isDirectory()) return self.redirect(path9);
+        self.emit("file", path9, stat);
+        self.send(path9, stat);
       });
       function next(err) {
         if (self._extensions.length <= i) {
           return err ? self.onStatError(err) : self.error(404);
         }
-        var p = path8 + "." + self._extensions[i++];
+        var p = path9 + "." + self._extensions[i++];
         debug('stat "%s"', p);
         fs8.stat(p, function(err2, stat) {
           if (err2) return next(err2);
@@ -20469,7 +20469,7 @@ var require_send = __commonJS({
         });
       }
     };
-    SendStream.prototype.sendIndex = function sendIndex(path8) {
+    SendStream.prototype.sendIndex = function sendIndex(path9) {
       var i = -1;
       var self = this;
       function next(err) {
@@ -20477,7 +20477,7 @@ var require_send = __commonJS({
           if (err) return self.onStatError(err);
           return self.error(404);
         }
-        var p = join(path8, self._index[i]);
+        var p = join(path9, self._index[i]);
         debug('stat "%s"', p);
         fs8.stat(p, function(err2, stat) {
           if (err2) return next(err2);
@@ -20488,10 +20488,10 @@ var require_send = __commonJS({
       }
       next();
     };
-    SendStream.prototype.stream = function stream(path8, options) {
+    SendStream.prototype.stream = function stream(path9, options) {
       var self = this;
       var res = this.res;
-      var stream2 = fs8.createReadStream(path8, options);
+      var stream2 = fs8.createReadStream(path9, options);
       this.emit("stream", stream2);
       stream2.pipe(res);
       function cleanup() {
@@ -20506,10 +20506,10 @@ var require_send = __commonJS({
         self.emit("end");
       });
     };
-    SendStream.prototype.type = function type(path8) {
+    SendStream.prototype.type = function type(path9) {
       var res = this.res;
       if (res.getHeader("Content-Type")) return;
-      var type2 = mime.lookup(path8);
+      var type2 = mime.lookup(path9);
       if (!type2) {
         debug("no content-type");
         return;
@@ -20518,9 +20518,9 @@ var require_send = __commonJS({
       debug("content-type %s", type2);
       res.setHeader("Content-Type", type2 + (charset ? "; charset=" + charset : ""));
     };
-    SendStream.prototype.setHeader = function setHeader(path8, stat) {
+    SendStream.prototype.setHeader = function setHeader(path9, stat) {
       var res = this.res;
-      this.emit("headers", res, path8, stat);
+      this.emit("headers", res, path9, stat);
       if (this._acceptRanges && !res.getHeader("Accept-Ranges")) {
         debug("accept ranges");
         res.setHeader("Accept-Ranges", "bytes");
@@ -20579,9 +20579,9 @@ var require_send = __commonJS({
       }
       return err instanceof Error ? createError(status, err, { expose: false }) : createError(status, err);
     }
-    function decode(path8) {
+    function decode(path9) {
       try {
-        return decodeURIComponent(path8);
+        return decodeURIComponent(path9);
       } catch (err) {
         return -1;
       }
@@ -21506,10 +21506,10 @@ var require_utils2 = __commonJS({
     var querystring = __require("querystring");
     exports.etag = createETagGenerator({ weak: false });
     exports.wetag = createETagGenerator({ weak: true });
-    exports.isAbsolute = function(path7) {
-      if ("/" === path7[0]) return true;
-      if (":" === path7[1] && ("\\" === path7[2] || "/" === path7[2])) return true;
-      if ("\\\\" === path7.substring(0, 2)) return true;
+    exports.isAbsolute = function(path8) {
+      if ("/" === path8[0]) return true;
+      if (":" === path8[1] && ("\\" === path8[2] || "/" === path8[2])) return true;
+      if ("\\\\" === path8.substring(0, 2)) return true;
     };
     exports.flatten = deprecate.function(
       flatten,
@@ -21721,7 +21721,7 @@ var require_application = __commonJS({
     };
     app.use = function use(fn) {
       var offset = 0;
-      var path7 = "/";
+      var path8 = "/";
       if (typeof fn !== "function") {
         var arg = fn;
         while (Array.isArray(arg) && arg.length !== 0) {
@@ -21729,7 +21729,7 @@ var require_application = __commonJS({
         }
         if (typeof arg !== "function") {
           offset = 1;
-          path7 = fn;
+          path8 = fn;
         }
       }
       var fns = flatten(slice.call(arguments, offset));
@@ -21740,12 +21740,12 @@ var require_application = __commonJS({
       var router = this._router;
       fns.forEach(function(fn2) {
         if (!fn2 || !fn2.handle || !fn2.set) {
-          return router.use(path7, fn2);
+          return router.use(path8, fn2);
         }
-        debug(".use app under %s", path7);
-        fn2.mountpath = path7;
+        debug(".use app under %s", path8);
+        fn2.mountpath = path8;
         fn2.parent = this;
-        router.use(path7, function mounted_app(req, res, next) {
+        router.use(path8, function mounted_app(req, res, next) {
           var orig = req.app;
           fn2.handle(req, res, function(err) {
             setPrototypeOf(req, orig.request);
@@ -21757,9 +21757,9 @@ var require_application = __commonJS({
       }, this);
       return this;
     };
-    app.route = function route(path7) {
+    app.route = function route(path8) {
       this.lazyrouter();
-      return this._router.route(path7);
+      return this._router.route(path8);
     };
     app.engine = function engine(ext, fn) {
       if (typeof fn !== "function") {
@@ -21810,7 +21810,7 @@ var require_application = __commonJS({
       }
       return this;
     };
-    app.path = function path7() {
+    app.path = function path8() {
       return this.parent ? this.parent.path() + this.mountpath : "";
     };
     app.enabled = function enabled(setting) {
@@ -21826,19 +21826,19 @@ var require_application = __commonJS({
       return this.set(setting, false);
     };
     methods.forEach(function(method) {
-      app[method] = function(path7) {
+      app[method] = function(path8) {
         if (method === "get" && arguments.length === 1) {
-          return this.set(path7);
+          return this.set(path8);
         }
         this.lazyrouter();
-        var route = this._router.route(path7);
+        var route = this._router.route(path8);
         route[method].apply(route, slice.call(arguments, 1));
         return this;
       };
     });
-    app.all = function all(path7) {
+    app.all = function all(path8) {
       this.lazyrouter();
-      var route = this._router.route(path7);
+      var route = this._router.route(path8);
       var args = slice.call(arguments, 1);
       for (var i = 0; i < methods.length; i++) {
         route[methods[i]].apply(route, args);
@@ -22597,7 +22597,7 @@ var require_request = __commonJS({
       var subdomains2 = !isIP(hostname) ? hostname.split(".").reverse() : [hostname];
       return subdomains2.slice(offset);
     });
-    defineGetter(req, "path", function path7() {
+    defineGetter(req, "path", function path8() {
       return parse(this).pathname;
     });
     defineGetter(req, "hostname", function hostname() {
@@ -22919,7 +22919,7 @@ var require_response = __commonJS({
     var http3 = __require("http");
     var isAbsolute = require_utils2().isAbsolute;
     var onFinished = require_on_finished();
-    var path7 = __require("path");
+    var path8 = __require("path");
     var statuses = require_statuses();
     var merge = require_utils_merge();
     var sign = require_cookie_signature().sign;
@@ -22928,9 +22928,9 @@ var require_response = __commonJS({
     var setCharset = require_utils2().setCharset;
     var cookie = require_cookie();
     var send = require_send();
-    var extname = path7.extname;
+    var extname = path8.extname;
     var mime = send.mime;
-    var resolve = path7.resolve;
+    var resolve = path8.resolve;
     var vary = require_vary();
     var res = Object.create(http3.ServerResponse.prototype);
     module.exports = res;
@@ -23107,26 +23107,26 @@ var require_response = __commonJS({
       this.type("txt");
       return this.send(body);
     };
-    res.sendFile = function sendFile(path8, options, callback) {
+    res.sendFile = function sendFile(path9, options, callback) {
       var done = callback;
       var req = this.req;
       var res2 = this;
       var next = req.next;
       var opts = options || {};
-      if (!path8) {
+      if (!path9) {
         throw new TypeError("path argument is required to res.sendFile");
       }
-      if (typeof path8 !== "string") {
+      if (typeof path9 !== "string") {
         throw new TypeError("path must be a string to res.sendFile");
       }
       if (typeof options === "function") {
         done = options;
         opts = {};
       }
-      if (!opts.root && !isAbsolute(path8)) {
+      if (!opts.root && !isAbsolute(path9)) {
         throw new TypeError("path must be absolute or specify root to res.sendFile");
       }
-      var pathname = encodeURI(path8);
+      var pathname = encodeURI(path9);
       var file = send(req, pathname, opts);
       sendfile(res2, file, opts, function(err) {
         if (done) return done(err);
@@ -23136,7 +23136,7 @@ var require_response = __commonJS({
         }
       });
     };
-    res.sendfile = function(path8, options, callback) {
+    res.sendfile = function(path9, options, callback) {
       var done = callback;
       var req = this.req;
       var res2 = this;
@@ -23146,7 +23146,7 @@ var require_response = __commonJS({
         done = options;
         opts = {};
       }
-      var file = send(req, path8, opts);
+      var file = send(req, path9, opts);
       sendfile(res2, file, opts, function(err) {
         if (done) return done(err);
         if (err && err.code === "EISDIR") return next();
@@ -23159,7 +23159,7 @@ var require_response = __commonJS({
       res.sendfile,
       "res.sendfile: Use res.sendFile instead"
     );
-    res.download = function download(path8, filename, options, callback) {
+    res.download = function download(path9, filename, options, callback) {
       var done = callback;
       var name = filename;
       var opts = options || null;
@@ -23176,7 +23176,7 @@ var require_response = __commonJS({
         opts = filename;
       }
       var headers = {
-        "Content-Disposition": contentDisposition(name || path8)
+        "Content-Disposition": contentDisposition(name || path9)
       };
       if (opts && opts.headers) {
         var keys = Object.keys(opts.headers);
@@ -23189,7 +23189,7 @@ var require_response = __commonJS({
       }
       opts = Object.create(opts);
       opts.headers = headers;
-      var fullPath = !opts.root ? resolve(path8) : path8;
+      var fullPath = !opts.root ? resolve(path9) : path9;
       return this.sendFile(fullPath, opts, done);
     };
     res.contentType = res.type = function contentType(type) {
@@ -23490,11 +23490,11 @@ var require_serve_static = __commonJS({
         }
         var forwardError = !fallthrough;
         var originalUrl = parseUrl.original(req);
-        var path7 = parseUrl(req).pathname;
-        if (path7 === "/" && originalUrl.pathname.substr(-1) !== "/") {
-          path7 = "";
+        var path8 = parseUrl(req).pathname;
+        if (path8 === "/" && originalUrl.pathname.substr(-1) !== "/") {
+          path8 = "";
         }
-        var stream = send(req, path7, opts);
+        var stream = send(req, path8, opts);
         stream.on("directory", onDirectory);
         if (setHeaders) {
           stream.on("headers", setHeaders);
@@ -23630,8 +23630,1051 @@ var require_express2 = __commonJS({
   }
 });
 
-// node_modules/ws/lib/constants.js
+// node_modules/cloudflared/lib/constants.js
 var require_constants = __commonJS({
+  "node_modules/cloudflared/lib/constants.js"(exports, module) {
+    "use strict";
+    var __create2 = Object.create;
+    var __defProp2 = Object.defineProperty;
+    var __getOwnPropDesc2 = Object.getOwnPropertyDescriptor;
+    var __getOwnPropNames2 = Object.getOwnPropertyNames;
+    var __getProtoOf2 = Object.getPrototypeOf;
+    var __hasOwnProp2 = Object.prototype.hasOwnProperty;
+    var __export = (target, all) => {
+      for (var name in all)
+        __defProp2(target, name, { get: all[name], enumerable: true });
+    };
+    var __copyProps2 = (to, from, except, desc) => {
+      if (from && typeof from === "object" || typeof from === "function") {
+        for (let key of __getOwnPropNames2(from))
+          if (!__hasOwnProp2.call(to, key) && key !== except)
+            __defProp2(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc2(from, key)) || desc.enumerable });
+      }
+      return to;
+    };
+    var __toESM2 = (mod, isNodeMode, target) => (target = mod != null ? __create2(__getProtoOf2(mod)) : {}, __copyProps2(
+      // If the importer is in node compatibility mode or this is not an ESM
+      // file that has been converted to a CommonJS file using a Babel-
+      // compatible transform (i.e. "__esModule" has not been set), then set
+      // "default" to the CommonJS "module.exports" for node compatibility.
+      isNodeMode || !mod || !mod.__esModule ? __defProp2(target, "default", { value: mod, enumerable: true }) : target,
+      mod
+    ));
+    var __toCommonJS = (mod) => __copyProps2(__defProp2({}, "__esModule", { value: true }), mod);
+    var constants_exports = {};
+    __export(constants_exports, {
+      CLOUDFLARED_VERSION: () => CLOUDFLARED_VERSION,
+      DEFAULT_CLOUDFLARED_BIN: () => DEFAULT_CLOUDFLARED_BIN,
+      RELEASE_BASE: () => RELEASE_BASE,
+      bin: () => bin,
+      use: () => use
+    });
+    module.exports = __toCommonJS(constants_exports);
+    var import_node_path8 = __toESM2(__require("node:path"));
+    var DEFAULT_CLOUDFLARED_BIN = import_node_path8.default.join(
+      __dirname,
+      "..",
+      "bin",
+      process.platform === "win32" ? "cloudflared.exe" : "cloudflared"
+    );
+    var bin = process.env.CLOUDFLARED_BIN || DEFAULT_CLOUDFLARED_BIN;
+    function use(executable) {
+      bin = executable;
+    }
+    var CLOUDFLARED_VERSION = process.env.CLOUDFLARED_VERSION || "latest";
+    var RELEASE_BASE = "https://github.com/cloudflare/cloudflared/releases/";
+  }
+});
+
+// node_modules/cloudflared/lib/error.js
+var require_error = __commonJS({
+  "node_modules/cloudflared/lib/error.js"(exports, module) {
+    "use strict";
+    var __defProp2 = Object.defineProperty;
+    var __getOwnPropDesc2 = Object.getOwnPropertyDescriptor;
+    var __getOwnPropNames2 = Object.getOwnPropertyNames;
+    var __hasOwnProp2 = Object.prototype.hasOwnProperty;
+    var __export = (target, all) => {
+      for (var name in all)
+        __defProp2(target, name, { get: all[name], enumerable: true });
+    };
+    var __copyProps2 = (to, from, except, desc) => {
+      if (from && typeof from === "object" || typeof from === "function") {
+        for (let key of __getOwnPropNames2(from))
+          if (!__hasOwnProp2.call(to, key) && key !== except)
+            __defProp2(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc2(from, key)) || desc.enumerable });
+      }
+      return to;
+    };
+    var __toCommonJS = (mod) => __copyProps2(__defProp2({}, "__esModule", { value: true }), mod);
+    var error_exports = {};
+    __export(error_exports, {
+      UnsupportedError: () => UnsupportedError
+    });
+    module.exports = __toCommonJS(error_exports);
+    var UnsupportedError = class extends Error {
+      constructor(message) {
+        super(message);
+      }
+    };
+  }
+});
+
+// node_modules/cloudflared/lib/install.js
+var require_install = __commonJS({
+  "node_modules/cloudflared/lib/install.js"(exports, module) {
+    "use strict";
+    var __create2 = Object.create;
+    var __defProp2 = Object.defineProperty;
+    var __getOwnPropDesc2 = Object.getOwnPropertyDescriptor;
+    var __getOwnPropNames2 = Object.getOwnPropertyNames;
+    var __getProtoOf2 = Object.getPrototypeOf;
+    var __hasOwnProp2 = Object.prototype.hasOwnProperty;
+    var __export = (target, all) => {
+      for (var name in all)
+        __defProp2(target, name, { get: all[name], enumerable: true });
+    };
+    var __copyProps2 = (to, from, except, desc) => {
+      if (from && typeof from === "object" || typeof from === "function") {
+        for (let key of __getOwnPropNames2(from))
+          if (!__hasOwnProp2.call(to, key) && key !== except)
+            __defProp2(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc2(from, key)) || desc.enumerable });
+      }
+      return to;
+    };
+    var __toESM2 = (mod, isNodeMode, target) => (target = mod != null ? __create2(__getProtoOf2(mod)) : {}, __copyProps2(
+      // If the importer is in node compatibility mode or this is not an ESM
+      // file that has been converted to a CommonJS file using a Babel-
+      // compatible transform (i.e. "__esModule" has not been set), then set
+      // "default" to the CommonJS "module.exports" for node compatibility.
+      isNodeMode || !mod || !mod.__esModule ? __defProp2(target, "default", { value: mod, enumerable: true }) : target,
+      mod
+    ));
+    var __toCommonJS = (mod) => __copyProps2(__defProp2({}, "__esModule", { value: true }), mod);
+    var install_exports = {};
+    __export(install_exports, {
+      install: () => install,
+      install_linux: () => install_linux,
+      install_macos: () => install_macos,
+      install_windows: () => install_windows
+    });
+    module.exports = __toCommonJS(install_exports);
+    var import_node_child_process5 = __require("node:child_process");
+    var import_node_crypto10 = __require("node:crypto");
+    var import_node_fs8 = __toESM2(__require("node:fs"));
+    var import_node_https = __toESM2(__require("node:https"));
+    var import_node_os6 = __require("node:os");
+    var import_node_path8 = __toESM2(__require("node:path"));
+    var import_node_perf_hooks = __require("node:perf_hooks");
+    var import_node_stream = __require("node:stream");
+    var import_node_util = __require("node:util");
+    var import_constants = require_constants();
+    var import_error = require_error();
+    var exec = (0, import_node_util.promisify)(import_node_child_process5.execFile);
+    var VERSION_TIMEOUT = 5e3;
+    var LOCK_TIMEOUT = 6e3;
+    var LOCK_HOST = (0, import_node_os6.hostname)();
+    var LINUX_URL = {
+      arm64: "cloudflared-linux-arm64",
+      arm: "cloudflared-linux-arm",
+      x64: "cloudflared-linux-amd64",
+      ia32: "cloudflared-linux-386"
+    };
+    var MACOS_URL = {
+      arm64: "cloudflared-darwin-arm64.tgz",
+      x64: "cloudflared-darwin-amd64.tgz"
+    };
+    var WINDOWS_URL = {
+      x64: "cloudflared-windows-amd64.exe",
+      ia32: "cloudflared-windows-386.exe"
+    };
+    function resolve_base(version) {
+      if (version === "latest") {
+        return `${import_constants.RELEASE_BASE}latest/download/`;
+      }
+      return `${import_constants.RELEASE_BASE}download/${version}/`;
+    }
+    async function install(to, version = import_constants.CLOUDFLARED_VERSION) {
+      if (typeof version === "string") {
+        return installExact(to, version, platformDownload());
+      }
+      const { minimumVersion, checkInterval } = version;
+      if (checkInterval !== void 0 && (!Number.isFinite(checkInterval) || checkInterval <= 0)) {
+        throw new Error("checkInterval must be a finite, positive number");
+      }
+      const pinned = import_constants.CLOUDFLARED_VERSION !== "latest" ? import_constants.CLOUDFLARED_VERSION : void 0;
+      if (minimumVersion !== void 0) validateVersion(minimumVersion);
+      if (pinned) {
+        validateVersion(pinned);
+        if (minimumVersion && compareVersions(pinned, minimumVersion) < 0) {
+          throw new Error("CLOUDFLARED_VERSION is older than minimumVersion");
+        }
+      }
+      const target = import_node_path8.default.resolve(to);
+      const current = await binaryVersion(target).catch(() => void 0);
+      const required = !current || pinned !== void 0 && current !== pinned || minimumVersion !== void 0 && compareVersions(current, minimumVersion) < 0;
+      try {
+        if (!required && (pinned || checkInterval === void 0)) return to;
+        const download2 = platformDownload();
+        const destination = prepareDestination(target, download2);
+        if (!required && checkInterval !== void 0 && Date.now() - lastCheckTime(destination) < checkInterval)
+          return to;
+        import_node_fs8.default.writeFileSync(`${destination}.last-check`, "");
+        await withDownloadedBinary(destination, pinned || "latest", download2, async (candidate) => {
+          const downloaded = await binaryVersion(candidate);
+          if (pinned && downloaded !== pinned || minimumVersion && compareVersions(downloaded, minimumVersion) < 0) {
+            throw new Error(
+              `Downloaded cloudflared ${downloaded} does not meet the requested version`
+            );
+          }
+          await withInstallLock(destination, candidate, async () => {
+            const installed = await binaryVersion(destination).catch(() => void 0);
+            if (installed && (pinned ? downloaded === installed : compareVersions(downloaded, installed) <= 0)) {
+              return;
+            }
+            import_node_fs8.default.renameSync(candidate, destination);
+          });
+        });
+      } catch (error) {
+        if (required) throw error;
+        if (process.env.VERBOSE) console.warn("Could not refresh cloudflared:", error);
+      }
+      return to;
+    }
+    function lastCheckTime(target) {
+      try {
+        return import_node_fs8.default.statSync(`${target}.last-check`).mtimeMs;
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+        return import_node_fs8.default.statSync(target).mtimeMs;
+      }
+    }
+    function platformDownload() {
+      if (process.platform === "linux") {
+        return downloadLinux;
+      } else if (process.platform === "darwin") {
+        return downloadMacOS;
+      } else if (process.platform === "win32") {
+        return downloadWindows;
+      } else {
+        throw new import_error.UnsupportedError("Unsupported platform: " + process.platform);
+      }
+    }
+    function prepareDestination(to, download2) {
+      const directory = import_node_path8.default.dirname(to);
+      import_node_fs8.default.mkdirSync(directory, { recursive: true });
+      let destination = import_node_path8.default.join(import_node_fs8.default.realpathSync(directory), import_node_path8.default.basename(to));
+      if (download2 === downloadMacOS) return destination;
+      const visited = /* @__PURE__ */ new Set();
+      for (; ; ) {
+        let link;
+        try {
+          link = import_node_fs8.default.lstatSync(destination);
+        } catch (error) {
+          if (error.code === "ENOENT") return destination;
+          throw error;
+        }
+        if (!link.isSymbolicLink()) return destination;
+        if (visited.has(destination)) throw new Error(`Symlink loop at ${destination}`);
+        visited.add(destination);
+        const target = import_node_path8.default.resolve(import_node_path8.default.dirname(destination), import_node_fs8.default.readlinkSync(destination));
+        destination = import_node_path8.default.join(import_node_fs8.default.realpathSync(import_node_path8.default.dirname(target)), import_node_path8.default.basename(target));
+      }
+    }
+    async function installExact(to, version, download2) {
+      const destination = prepareDestination(to, download2);
+      await withDownloadedBinary(destination, version, download2, async (candidate) => {
+        await withInstallLock(destination, candidate, () => import_node_fs8.default.renameSync(candidate, destination));
+      });
+      return to;
+    }
+    async function withDownloadedBinary(destination, version, download2, useCandidate) {
+      const directory = import_node_fs8.default.mkdtempSync(import_node_path8.default.join(import_node_path8.default.dirname(destination), ".cloudflared-"));
+      const candidate = import_node_path8.default.join(
+        directory,
+        download2 === downloadWindows ? "cloudflared.exe" : "cloudflared"
+      );
+      try {
+        await download2(candidate, version);
+        await useCandidate(candidate);
+      } finally {
+        cleanUp(() => import_node_fs8.default.rmSync(directory, { recursive: true, force: true }));
+      }
+    }
+    async function withInstallLock(destination, candidate, commit) {
+      const lock = `${destination}.install-lock`;
+      const pending = import_node_path8.default.join(import_node_path8.default.dirname(candidate), "install-lock");
+      const owner = `owner-${process.pid}-${(0, import_node_crypto10.randomBytes)(16).toString("hex")}`;
+      import_node_fs8.default.mkdirSync(pending);
+      import_node_fs8.default.writeFileSync(import_node_path8.default.join(pending, owner), LOCK_HOST);
+      const deadline = import_node_perf_hooks.performance.now() + LOCK_TIMEOUT;
+      for (; ; ) {
+        try {
+          import_node_fs8.default.renameSync(pending, lock);
+          break;
+        } catch (error) {
+          const { code } = error;
+          const occupiedOnWindows = process.platform === "win32" && (code === "EPERM" || code === "EACCES") && import_node_fs8.default.existsSync(lock);
+          if (code !== "EEXIST" && code !== "ENOTEMPTY" && !occupiedOnWindows) throw error;
+        }
+        const recovered = recoverAbandonedLock(lock);
+        if (import_node_perf_hooks.performance.now() >= deadline) {
+          throw new Error(
+            `Timed out acquiring ${lock}. Remove it only after confirming no installer is running.`
+          );
+        }
+        if (!recovered) await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      try {
+        await commit();
+      } finally {
+        cleanUp(() => removeLockOwner(lock, owner));
+      }
+    }
+    function recoverAbandonedLock(lock) {
+      let owner;
+      let pid;
+      try {
+        if (!import_node_fs8.default.lstatSync(lock).isDirectory()) return false;
+        const entries = import_node_fs8.default.readdirSync(lock);
+        if (!entries.length) return removeEmptyLock(lock);
+        if (entries.length !== 1) return false;
+        [owner] = entries;
+        const match = /^owner-([1-9]\d*)-[a-f0-9]{32}$/.exec(owner);
+        if (!match || !import_node_fs8.default.lstatSync(import_node_path8.default.join(lock, owner)).isFile()) return false;
+        if (import_node_fs8.default.readFileSync(import_node_path8.default.join(lock, owner), "utf8") !== LOCK_HOST) return false;
+        pid = Number(match[1]);
+      } catch (error) {
+        if (error.code === "ENOENT") return true;
+        throw error;
+      }
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch (error) {
+        if (error.code !== "ESRCH") return false;
+      }
+      return removeLockOwner(lock, owner);
+    }
+    function removeLockOwner(lock, owner) {
+      try {
+        import_node_fs8.default.unlinkSync(import_node_path8.default.join(lock, owner));
+      } catch (error) {
+        if (error.code === "ENOENT") return false;
+        throw error;
+      }
+      return removeEmptyLock(lock);
+    }
+    function removeEmptyLock(lock) {
+      try {
+        import_node_fs8.default.rmdirSync(lock);
+        return true;
+      } catch (error) {
+        const { code } = error;
+        if (code === "ENOENT") return true;
+        if (code === "ENOTEMPTY" || code === "EEXIST") return false;
+        throw error;
+      }
+    }
+    function cleanUp(remove) {
+      try {
+        remove();
+      } catch (error) {
+        if (process.env.VERBOSE)
+          console.warn("Could not clean up cloudflared installation:", error);
+      }
+    }
+    async function install_linux(to, version = import_constants.CLOUDFLARED_VERSION) {
+      return installExact(to, version, downloadLinux);
+    }
+    async function downloadLinux(to, version) {
+      const file = LINUX_URL[process.arch];
+      if (file === void 0) {
+        throw new import_error.UnsupportedError("Unsupported architecture: " + process.arch);
+      }
+      await download(resolve_base(version) + file, to);
+      import_node_fs8.default.chmodSync(to, "755");
+    }
+    async function install_macos(to, version = import_constants.CLOUDFLARED_VERSION) {
+      return installExact(to, version, downloadMacOS);
+    }
+    async function downloadMacOS(to, version) {
+      let arch = process.arch;
+      if (version !== "latest" && compareVersions(version, "2024.8.2") < 0) {
+        arch = "x64";
+      }
+      const file = MACOS_URL[arch];
+      if (file === void 0) {
+        throw new import_error.UnsupportedError("Unsupported architecture: " + arch);
+      }
+      await download(resolve_base(version) + file, `${to}.tgz`);
+      if (process.env.VERBOSE) console.log(`Extracting to ${to}`);
+      (0, import_node_child_process5.execSync)(`tar -xzf ${import_node_path8.default.basename(`${to}.tgz`)}`, { cwd: import_node_path8.default.dirname(to) });
+      import_node_fs8.default.unlinkSync(`${to}.tgz`);
+    }
+    async function install_windows(to, version = import_constants.CLOUDFLARED_VERSION) {
+      return installExact(to, version, downloadWindows);
+    }
+    async function downloadWindows(to, version) {
+      const file = WINDOWS_URL[process.arch];
+      if (file === void 0) {
+        throw new import_error.UnsupportedError("Unsupported architecture: " + process.arch);
+      }
+      await download(resolve_base(version) + file, to);
+    }
+    function download(url, to, redirect = 0) {
+      if (process.env.VERBOSE) {
+        console.log(redirect === 0 ? `Downloading ${url} to ${to}` : `Redirecting to ${url}`);
+      }
+      if (!import_node_fs8.default.existsSync(import_node_path8.default.dirname(to))) {
+        import_node_fs8.default.mkdirSync(import_node_path8.default.dirname(to), { recursive: true });
+      }
+      return new Promise((resolve, reject) => {
+        const request = import_node_https.default.get(url, (res) => {
+          const redirect_code = [301, 302, 303, 307, 308];
+          if (redirect_code.includes(res.statusCode) && res.headers.location !== void 0) {
+            request.destroy();
+            const redirection = res.headers.location;
+            resolve(download(redirection, to, redirect + 1));
+            return;
+          }
+          if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
+            const file = import_node_fs8.default.createWriteStream(to);
+            (0, import_node_stream.pipeline)(res, file, (err) => {
+              if (err) {
+                import_node_fs8.default.unlink(to, () => reject(err));
+              } else {
+                resolve(to);
+              }
+            });
+          } else {
+            request.destroy();
+            reject(new Error(`HTTP response with status code: ${res.statusCode}`));
+          }
+        });
+        request.on("error", (err) => {
+          reject(err);
+        });
+        request.setTimeout(
+          3e4,
+          () => request.destroy(new Error("cloudflared download timed out"))
+        );
+        request.end();
+      });
+    }
+    async function binaryVersion(file) {
+      const { stdout } = await exec(file, ["--version"], {
+        timeout: VERSION_TIMEOUT,
+        killSignal: "SIGKILL",
+        windowsHide: true
+      });
+      const match = /^cloudflared version (\d+\.\d+\.\d+)(?:\s|$)/.exec(stdout);
+      if (!match) throw new Error(`Cannot read cloudflared version from ${file}`);
+      return match[1];
+    }
+    function validateVersion(version) {
+      if (!/^\d+\.\d+\.\d+$/.test(version)) {
+        throw new Error(`Invalid cloudflared version: ${version}`);
+      }
+    }
+    function compareVersions(left, right) {
+      validateVersion(left);
+      validateVersion(right);
+      const a = left.split(".").map(Number);
+      const b = right.split(".").map(Number);
+      return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+    }
+  }
+});
+
+// node_modules/cloudflared/lib/regex.js
+var require_regex = __commonJS({
+  "node_modules/cloudflared/lib/regex.js"(exports, module) {
+    "use strict";
+    var __defProp2 = Object.defineProperty;
+    var __getOwnPropDesc2 = Object.getOwnPropertyDescriptor;
+    var __getOwnPropNames2 = Object.getOwnPropertyNames;
+    var __hasOwnProp2 = Object.prototype.hasOwnProperty;
+    var __export = (target, all) => {
+      for (var name in all)
+        __defProp2(target, name, { get: all[name], enumerable: true });
+    };
+    var __copyProps2 = (to, from, except, desc) => {
+      if (from && typeof from === "object" || typeof from === "function") {
+        for (let key of __getOwnPropNames2(from))
+          if (!__hasOwnProp2.call(to, key) && key !== except)
+            __defProp2(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc2(from, key)) || desc.enumerable });
+      }
+      return to;
+    };
+    var __toCommonJS = (mod) => __copyProps2(__defProp2({}, "__esModule", { value: true }), mod);
+    var regex_exports = {};
+    __export(regex_exports, {
+      config_regex: () => config_regex,
+      conn_regex: () => conn_regex,
+      connectorID_regex: () => connectorID_regex,
+      disconnect_regex: () => disconnect_regex,
+      index_regex: () => index_regex,
+      ip_regex: () => ip_regex,
+      location_regex: () => location_regex,
+      metrics_regex: () => metrics_regex,
+      tunnelID_regex: () => tunnelID_regex
+    });
+    module.exports = __toCommonJS(regex_exports);
+    var conn_regex = /connection[= ]([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+    var ip_regex = /ip=([0-9.]+)/;
+    var location_regex = /location=([A-Za-z0-9]+)/;
+    var index_regex = /connIndex=(\d)/;
+    var disconnect_regex = /Unregistered tunnel connection connIndex=(\d)/i;
+    var tunnelID_regex = /tunnelID=([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+    var connectorID_regex = /Connector ID: ([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+    var metrics_regex = /metrics server on ([0-9.:]+\/metrics)/;
+    var config_regex = /config="(.+[^\\])"/;
+  }
+});
+
+// node_modules/cloudflared/lib/handler.js
+var require_handler = __commonJS({
+  "node_modules/cloudflared/lib/handler.js"(exports, module) {
+    "use strict";
+    var __defProp2 = Object.defineProperty;
+    var __getOwnPropDesc2 = Object.getOwnPropertyDescriptor;
+    var __getOwnPropNames2 = Object.getOwnPropertyNames;
+    var __hasOwnProp2 = Object.prototype.hasOwnProperty;
+    var __export = (target, all) => {
+      for (var name in all)
+        __defProp2(target, name, { get: all[name], enumerable: true });
+    };
+    var __copyProps2 = (to, from, except, desc) => {
+      if (from && typeof from === "object" || typeof from === "function") {
+        for (let key of __getOwnPropNames2(from))
+          if (!__hasOwnProp2.call(to, key) && key !== except)
+            __defProp2(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc2(from, key)) || desc.enumerable });
+      }
+      return to;
+    };
+    var __toCommonJS = (mod) => __copyProps2(__defProp2({}, "__esModule", { value: true }), mod);
+    var handler_exports = {};
+    __export(handler_exports, {
+      ConfigHandler: () => ConfigHandler,
+      ConnectionHandler: () => ConnectionHandler,
+      TryCloudflareHandler: () => TryCloudflareHandler
+    });
+    module.exports = __toCommonJS(handler_exports);
+    var import_node_stream = __require("node:stream");
+    var import_regex = require_regex();
+    var ConnectionHandler = class {
+      constructor(tunnel) {
+        this.connections = [];
+        this.connected_handler = (output, tunnel2) => {
+          const conn_match = output.match(import_regex.conn_regex);
+          const ip_match = output.match(import_regex.ip_regex);
+          const location_match = output.match(import_regex.location_regex);
+          const index_match = output.match(import_regex.index_regex);
+          if (conn_match && ip_match && location_match && index_match) {
+            const connection = {
+              id: conn_match[1],
+              ip: ip_match[1],
+              location: location_match[1]
+            };
+            this.connections[Number(index_match[1])] = connection;
+            tunnel2.emit("connected", connection);
+          }
+        };
+        this.disconnected_handler = (output, tunnel2) => {
+          const index_match = output.includes("terminated") ? output.match(import_regex.index_regex) : null;
+          if (index_match) {
+            const index = Number(index_match[1]);
+            if (this.connections[index]) {
+              tunnel2.emit("disconnected", this.connections[index]);
+              this.connections[index] = void 0;
+            }
+          }
+        };
+        tunnel.addHandler(this.connected_handler.bind(this));
+        tunnel.addHandler(this.disconnected_handler.bind(this));
+      }
+    };
+    var TryCloudflareHandler = class {
+      constructor(tunnel) {
+        this.url_handler = (output, tunnel2) => {
+          const url_match = output.match(/https:\/\/([a-z0-9-]+)\.trycloudflare\.com/);
+          if (url_match) {
+            tunnel2.emit("url", url_match[0]);
+          }
+        };
+        tunnel.addHandler(this.url_handler.bind(this));
+      }
+    };
+    var ConfigHandler = class extends import_node_stream.EventEmitter {
+      constructor(tunnel) {
+        super();
+        this.config_handler = (output, tunnel2) => {
+          const config_match = output.match(/\bconfig="(.+?)" version=(\d+)/);
+          if (config_match) {
+            try {
+              const config_str = config_match[1].replace(/\\"/g, '"');
+              const config = JSON.parse(config_str);
+              const version = parseInt(config_match[2], 10);
+              this.emit("config", {
+                config,
+                version
+              });
+              if (config && typeof config === "object" && "ingress" in config && Array.isArray(config.ingress)) {
+                for (const ingress of config.ingress) {
+                  if ("hostname" in ingress) {
+                    tunnel2.emit("url", ingress.hostname);
+                  }
+                }
+              }
+            } catch (error) {
+              this.emit("error", new Error(`Failed to parse config: ${error}`));
+            }
+          }
+        };
+        tunnel.addHandler(this.config_handler.bind(this));
+      }
+      on(event, listener) {
+        return super.on(event, listener);
+      }
+      once(event, listener) {
+        return super.once(event, listener);
+      }
+      off(event, listener) {
+        return super.off(event, listener);
+      }
+      emit(event, ...args) {
+        return super.emit(event, ...args);
+      }
+    };
+  }
+});
+
+// node_modules/cloudflared/lib/tunnel.js
+var require_tunnel = __commonJS({
+  "node_modules/cloudflared/lib/tunnel.js"(exports, module) {
+    "use strict";
+    var __defProp2 = Object.defineProperty;
+    var __getOwnPropDesc2 = Object.getOwnPropertyDescriptor;
+    var __getOwnPropNames2 = Object.getOwnPropertyNames;
+    var __hasOwnProp2 = Object.prototype.hasOwnProperty;
+    var __export = (target, all) => {
+      for (var name in all)
+        __defProp2(target, name, { get: all[name], enumerable: true });
+    };
+    var __copyProps2 = (to, from, except, desc) => {
+      if (from && typeof from === "object" || typeof from === "function") {
+        for (let key of __getOwnPropNames2(from))
+          if (!__hasOwnProp2.call(to, key) && key !== except)
+            __defProp2(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc2(from, key)) || desc.enumerable });
+      }
+      return to;
+    };
+    var __toCommonJS = (mod) => __copyProps2(__defProp2({}, "__esModule", { value: true }), mod);
+    var tunnel_exports = {};
+    __export(tunnel_exports, {
+      Tunnel: () => Tunnel,
+      build_args: () => build_args,
+      build_options: () => build_options,
+      tunnel: () => tunnel
+    });
+    module.exports = __toCommonJS(tunnel_exports);
+    var import_node_child_process5 = __require("node:child_process");
+    var import_node_events = __require("node:events");
+    var import_constants = require_constants();
+    var import_handler = require_handler();
+    var Tunnel = class _Tunnel extends import_node_events.EventEmitter {
+      constructor(options = ["tunnel", "--hello-world"]) {
+        super();
+        this.outputHandlers = [];
+        this.stop = this._stop.bind(this);
+        this.setupDefaultHandlers();
+        const args = Array.isArray(options) ? options : build_args(options);
+        this._process = this.createProcess(args);
+        this.setupEventHandlers();
+      }
+      get process() {
+        return this._process;
+      }
+      setupDefaultHandlers() {
+        new import_handler.ConnectionHandler(this);
+        new import_handler.TryCloudflareHandler(this);
+      }
+      /**
+       * Add a custom output handler
+       * @param handler Function to handle cloudflared output
+       */
+      addHandler(handler) {
+        this.outputHandlers.push(handler);
+      }
+      /**
+       * Remove a previously added output handler
+       * @param handler The handler to remove
+       */
+      removeHandler(handler) {
+        const index = this.outputHandlers.indexOf(handler);
+        if (index !== -1) {
+          this.outputHandlers.splice(index, 1);
+        }
+      }
+      processOutput(output) {
+        for (const handler of this.outputHandlers) {
+          try {
+            handler(output, this);
+          } catch (error) {
+            this.emit("error", error instanceof Error ? error : new Error(String(error)));
+          }
+        }
+      }
+      setupEventHandlers() {
+        this.on("stdout", (output) => {
+          this.processOutput(output);
+        });
+        this.on("stderr", (output) => {
+          this.processOutput(output);
+        });
+      }
+      createProcess(args) {
+        var _a, _b;
+        const child = (0, import_node_child_process5.spawn)(import_constants.bin, args, { stdio: ["ignore", "pipe", "pipe"] });
+        child.on("error", (error) => this.emit("error", error));
+        child.on("exit", (code, signal) => this.emit("exit", code, signal));
+        if (process.env.VERBOSE) {
+          child.stdout.pipe(process.stdout);
+          child.stderr.pipe(process.stderr);
+        }
+        (_a = child.stdout) == null ? void 0 : _a.on("data", (data) => this.emit("stdout", data.toString()));
+        (_b = child.stderr) == null ? void 0 : _b.on("data", (data) => this.emit("stderr", data.toString()));
+        return child;
+      }
+      _stop() {
+        return this.process.kill("SIGINT");
+      }
+      on(event, listener) {
+        return super.on(event, listener);
+      }
+      once(event, listener) {
+        return super.once(event, listener);
+      }
+      off(event, listener) {
+        return super.off(event, listener);
+      }
+      emit(event, ...args) {
+        return super.emit(event, ...args);
+      }
+      /**
+       * Create a quick tunnel without a Cloudflare account.
+       * @param url The local service URL to connect to. If not provided, the hello world mode will be used.
+       * @param options The options to pass to cloudflared.
+       */
+      static quick(url, options = {}) {
+        const args = ["tunnel"];
+        if (url) {
+          args.push("--url", url);
+        } else {
+          args.push("--hello-world");
+        }
+        args.push(...build_options(options));
+        return new _Tunnel(args);
+      }
+      /**
+       * Create a tunnel with a Cloudflare account.
+       * @param token The Cloudflare Tunnel token.
+       * @param options The options to pass to cloudflared.
+       */
+      static withToken(token, options = {}) {
+        options["--token"] = token;
+        return new _Tunnel(build_args(options));
+      }
+    };
+    function tunnel(options = {}) {
+      return new Tunnel(options);
+    }
+    function build_args(options) {
+      const args = "--hello-world" in options ? ["tunnel"] : ["tunnel", "run"];
+      args.push(...build_options(options));
+      return args;
+    }
+    function build_options(options) {
+      const opts = [];
+      for (const [key, value] of Object.entries(options)) {
+        if (typeof value === "string") {
+          opts.push(`${key}`, value);
+        } else if (typeof value === "number") {
+          opts.push(`${key}`, value.toString());
+        } else if (typeof value === "boolean") {
+          if (value === true) {
+            opts.push(`${key}`);
+          }
+        }
+      }
+      return opts;
+    }
+  }
+});
+
+// node_modules/cloudflared/lib/service.js
+var require_service = __commonJS({
+  "node_modules/cloudflared/lib/service.js"(exports, module) {
+    "use strict";
+    var __create2 = Object.create;
+    var __defProp2 = Object.defineProperty;
+    var __getOwnPropDesc2 = Object.getOwnPropertyDescriptor;
+    var __getOwnPropNames2 = Object.getOwnPropertyNames;
+    var __getProtoOf2 = Object.getPrototypeOf;
+    var __hasOwnProp2 = Object.prototype.hasOwnProperty;
+    var __export = (target, all) => {
+      for (var name in all)
+        __defProp2(target, name, { get: all[name], enumerable: true });
+    };
+    var __copyProps2 = (to, from, except, desc) => {
+      if (from && typeof from === "object" || typeof from === "function") {
+        for (let key of __getOwnPropNames2(from))
+          if (!__hasOwnProp2.call(to, key) && key !== except)
+            __defProp2(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc2(from, key)) || desc.enumerable });
+      }
+      return to;
+    };
+    var __toESM2 = (mod, isNodeMode, target) => (target = mod != null ? __create2(__getProtoOf2(mod)) : {}, __copyProps2(
+      // If the importer is in node compatibility mode or this is not an ESM
+      // file that has been converted to a CommonJS file using a Babel-
+      // compatible transform (i.e. "__esModule" has not been set), then set
+      // "default" to the CommonJS "module.exports" for node compatibility.
+      isNodeMode || !mod || !mod.__esModule ? __defProp2(target, "default", { value: mod, enumerable: true }) : target,
+      mod
+    ));
+    var __toCommonJS = (mod) => __copyProps2(__defProp2({}, "__esModule", { value: true }), mod);
+    var service_exports = {};
+    __export(service_exports, {
+      AlreadyInstalledError: () => AlreadyInstalledError2,
+      LINUX_SERVICE_PATH: () => LINUX_SERVICE_PATH,
+      MACOS_SERVICE_PATH: () => MACOS_SERVICE_PATH2,
+      NotInstalledError: () => NotInstalledError2,
+      clean: () => clean,
+      current: () => current,
+      err: () => err,
+      exists: () => exists,
+      identifier: () => identifier2,
+      install: () => install,
+      journal: () => journal,
+      log: () => log,
+      service: () => service2,
+      service_name: () => service_name,
+      uninstall: () => uninstall
+    });
+    module.exports = __toCommonJS(service_exports);
+    var import_node_os6 = __toESM2(__require("node:os"));
+    var import_node_fs8 = __toESM2(__require("node:fs"));
+    var import_node_child_process5 = __require("node:child_process");
+    var import_constants = require_constants();
+    var import_regex = require_regex();
+    var identifier2 = "com.cloudflare.cloudflared";
+    var service_name = "cloudflared.service";
+    var MACOS_SERVICE_PATH2 = {
+      PLIST: is_root() ? `/Library/LaunchDaemons/${identifier2}.plist` : `${import_node_os6.default.homedir()}/Library/LaunchAgents/${identifier2}.plist`,
+      OUT: is_root() ? `/Library/Logs/${identifier2}.out.log` : `${import_node_os6.default.homedir()}/Library/Logs/${identifier2}.out.log`,
+      ERR: is_root() ? `/Library/Logs/${identifier2}.err.log` : `${import_node_os6.default.homedir()}/Library/Logs/${identifier2}.err.log`
+    };
+    var LINUX_SERVICE_PATH = {
+      SYSTEMD: `/etc/systemd/system/${service_name}`,
+      SERVICE: "/etc/init.d/cloudflared",
+      SERVICE_OUT: "/var/log/cloudflared.log",
+      SERVICE_ERR: "/var/log/cloudflared.err"
+    };
+    var service2 = { install, uninstall, exists, log, err, current, clean, journal };
+    var AlreadyInstalledError2 = class extends Error {
+      constructor() {
+        super("service is already installed");
+      }
+    };
+    var NotInstalledError2 = class extends Error {
+      constructor() {
+        super("service is not installed");
+      }
+    };
+    function install(token) {
+      if (!["darwin", "linux"].includes(process.platform)) {
+        throw new Error(`Not Implemented on platform ${process.platform}`);
+      }
+      if (exists()) {
+        throw new AlreadyInstalledError2();
+      }
+      run_service_command("install", token ? [token] : []);
+    }
+    function uninstall() {
+      if (!["darwin", "linux"].includes(process.platform)) {
+        throw new Error(`Not Implemented on platform ${process.platform}`);
+      }
+      if (!exists()) {
+        throw new NotInstalledError2();
+      }
+      run_service_command("uninstall");
+      if (process.platform === "darwin") {
+        import_node_fs8.default.rmSync(MACOS_SERVICE_PATH2.OUT);
+        import_node_fs8.default.rmSync(MACOS_SERVICE_PATH2.ERR);
+      } else if (process.platform === "linux" && !is_systemd()) {
+        import_node_fs8.default.rmSync(LINUX_SERVICE_PATH.SERVICE_OUT);
+        import_node_fs8.default.rmSync(LINUX_SERVICE_PATH.SERVICE_ERR);
+      }
+    }
+    function run_service_command(action, args = []) {
+      const result = (0, import_node_child_process5.spawnSync)(import_constants.bin, ["service", action, ...args], { encoding: "utf8" });
+      if (result.error) {
+        if ("code" in result.error && result.error.code === "ENOENT") {
+          throw new Error(
+            `cloudflared executable was not found at ${import_constants.bin}. Install it with install(bin, {}) or configure CLOUDFLARED_BIN.`
+          );
+        }
+        throw new Error(`service ${action} failed: ${result.error.message}`);
+      }
+      if (result.status !== 0) {
+        throw new Error(`service ${action} failed: ${result.stderr}`);
+      }
+    }
+    function log() {
+      if (!exists()) {
+        throw new NotInstalledError2();
+      }
+      if (process.platform === "darwin") {
+        return import_node_fs8.default.readFileSync(MACOS_SERVICE_PATH2.OUT, "utf8");
+      }
+      if (process.platform === "linux" && !is_systemd()) {
+        return import_node_fs8.default.readFileSync(LINUX_SERVICE_PATH.SERVICE_OUT, "utf8");
+      }
+      throw new Error(`Not Implemented on platform ${process.platform}`);
+    }
+    function err() {
+      if (!exists()) {
+        throw new NotInstalledError2();
+      }
+      if (process.platform === "darwin") {
+        return import_node_fs8.default.readFileSync(MACOS_SERVICE_PATH2.ERR, "utf8");
+      }
+      if (process.platform === "linux" && !is_systemd()) {
+        return import_node_fs8.default.readFileSync(LINUX_SERVICE_PATH.SERVICE_ERR, "utf8");
+      }
+      throw new Error(`Not Implemented on platform ${process.platform}`);
+    }
+    function journal(n = 300) {
+      if (process.platform === "linux" && is_systemd()) {
+        const args = ["-u", service_name, "-o", "cat", "-n", n.toString()];
+        return (0, import_node_child_process5.spawnSync)("journalctl", args).stdout.toString();
+      }
+      throw new Error(`Not Implemented on platform ${process.platform}`);
+    }
+    function current() {
+      var _a, _b, _c, _d;
+      if (!["darwin", "linux"].includes(process.platform)) {
+        throw new Error(`Not Implemented on platform ${process.platform}`);
+      }
+      if (!exists()) {
+        throw new NotInstalledError2();
+      }
+      const log2 = is_systemd() ? journal() : err();
+      let tunnelID = "";
+      let connectorID = "";
+      const connections = [];
+      let metrics = "";
+      let config = {};
+      for (const line of log2.split("\n")) {
+        try {
+          if (line.match(import_regex.tunnelID_regex)) {
+            tunnelID = ((_a = line.match(import_regex.tunnelID_regex)) == null ? void 0 : _a[1]) ?? "";
+          } else if (line.match(import_regex.connectorID_regex)) {
+            connectorID = ((_b = line.match(import_regex.connectorID_regex)) == null ? void 0 : _b[1]) ?? "";
+          } else if (line.match(import_regex.conn_regex) && line.match(import_regex.location_regex) && line.match(import_regex.ip_regex) && line.match(import_regex.index_regex)) {
+            const [, id] = line.match(import_regex.conn_regex) ?? [];
+            const [, location] = line.match(import_regex.location_regex) ?? [];
+            const [, ip] = line.match(import_regex.ip_regex) ?? [];
+            const [, idx] = line.match(import_regex.index_regex) ?? [];
+            connections[parseInt(idx)] = { id, ip, location };
+          } else if (line.match(import_regex.disconnect_regex)) {
+            const [, idx] = line.match(import_regex.disconnect_regex) ?? [];
+            if (parseInt(idx) in connections) {
+              connections[parseInt(idx)] = { id: "", ip: "", location: "" };
+            }
+          } else if (line.match(import_regex.metrics_regex)) {
+            metrics = ((_c = line.match(import_regex.metrics_regex)) == null ? void 0 : _c[1]) ?? "";
+          } else if (line.match(import_regex.config_regex)) {
+            config = JSON.parse(((_d = line.match(import_regex.config_regex)) == null ? void 0 : _d[1].replace(/\\/g, "")) ?? "{}");
+          }
+        } catch (err2) {
+          if (process.env.VERBOSE) {
+            console.error("log parsing failed", err2);
+          }
+        }
+      }
+      return { tunnelID, connectorID, connections, metrics, config };
+    }
+    function clean() {
+      if (process.platform !== "darwin") {
+        throw new Error(`Not Implemented on platform ${process.platform}`);
+      }
+      if (exists()) {
+        throw new AlreadyInstalledError2();
+      }
+      import_node_fs8.default.rmSync(MACOS_SERVICE_PATH2.OUT, { force: true });
+      import_node_fs8.default.rmSync(MACOS_SERVICE_PATH2.ERR, { force: true });
+    }
+    function exists() {
+      if (process.platform === "darwin") {
+        return import_node_fs8.default.existsSync(MACOS_SERVICE_PATH2.PLIST);
+      } else if (process.platform === "linux") {
+        return is_systemd() ? import_node_fs8.default.existsSync(LINUX_SERVICE_PATH.SYSTEMD) : import_node_fs8.default.existsSync(LINUX_SERVICE_PATH.SERVICE);
+      }
+      throw new Error(`Not Implemented on platform ${process.platform}`);
+    }
+    function is_root() {
+      var _a;
+      return ((_a = process.getuid) == null ? void 0 : _a.call(process)) === 0;
+    }
+    function is_systemd() {
+      return process.platform === "linux" && import_node_fs8.default.existsSync("/run/systemd/system");
+    }
+  }
+});
+
+// node_modules/cloudflared/lib/lib.js
+var require_lib3 = __commonJS({
+  "node_modules/cloudflared/lib/lib.js"(exports, module) {
+    "use strict";
+    var __defProp2 = Object.defineProperty;
+    var __getOwnPropDesc2 = Object.getOwnPropertyDescriptor;
+    var __getOwnPropNames2 = Object.getOwnPropertyNames;
+    var __hasOwnProp2 = Object.prototype.hasOwnProperty;
+    var __export = (target, all) => {
+      for (var name in all)
+        __defProp2(target, name, { get: all[name], enumerable: true });
+    };
+    var __copyProps2 = (to, from, except, desc) => {
+      if (from && typeof from === "object" || typeof from === "function") {
+        for (let key of __getOwnPropNames2(from))
+          if (!__hasOwnProp2.call(to, key) && key !== except)
+            __defProp2(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc2(from, key)) || desc.enumerable });
+      }
+      return to;
+    };
+    var __reExport = (target, mod, secondTarget) => (__copyProps2(target, mod, "default"), secondTarget && __copyProps2(secondTarget, mod, "default"));
+    var __toCommonJS = (mod) => __copyProps2(__defProp2({}, "__esModule", { value: true }), mod);
+    var lib_exports = {};
+    __export(lib_exports, {
+      AlreadyInstalledError: () => import_service.AlreadyInstalledError,
+      MACOS_SERVICE_PATH: () => import_service.MACOS_SERVICE_PATH,
+      NotInstalledError: () => import_service.NotInstalledError,
+      identifier: () => import_service.identifier,
+      service: () => import_service.service
+    });
+    module.exports = __toCommonJS(lib_exports);
+    __reExport(lib_exports, require_constants(), module.exports);
+    __reExport(lib_exports, require_install(), module.exports);
+    __reExport(lib_exports, require_tunnel(), module.exports);
+    var import_service = require_service();
+    __reExport(lib_exports, require_handler(), module.exports);
+  }
+});
+
+// node_modules/ws/lib/constants.js
+var require_constants2 = __commonJS({
   "node_modules/ws/lib/constants.js"(exports, module) {
     "use strict";
     var BINARY_TYPES = ["nodebuffer", "arraybuffer", "fragments"];
@@ -23658,7 +24701,7 @@ var require_buffer_util = __commonJS({
   "node_modules/ws/lib/buffer-util.js"(exports, module) {
     "use strict";
     var { websocketMask, websocketUnmask } = __require("http");
-    var { EMPTY_BUFFER } = require_constants();
+    var { EMPTY_BUFFER } = require_constants2();
     var FastBuffer = Buffer[Symbol.species];
     function concat(list, totalLength) {
       if (list.length === 0) return EMPTY_BUFFER;
@@ -23795,7 +24838,7 @@ var require_permessage_deflate = __commonJS({
     var zlib2 = __require("zlib");
     var bufferUtil = require_buffer_util();
     var Limiter = require_limiter();
-    var { kStatusCode } = require_constants();
+    var { kStatusCode } = require_constants2();
     var FastBuffer = Buffer[Symbol.species];
     var TRAILER = Buffer.from([0, 0, 255, 255]);
     var kPerMessageDeflate = /* @__PURE__ */ Symbol("permessage-deflate");
@@ -24176,7 +25219,7 @@ var require_validation = __commonJS({
   "node_modules/ws/lib/validation.js"(exports, module) {
     "use strict";
     var { isUtf8 } = __require("buffer");
-    var { hasBlob } = require_constants();
+    var { hasBlob } = require_constants2();
     var tokenChars = [
       0,
       0,
@@ -24383,7 +25426,7 @@ var require_receiver = __commonJS({
       EMPTY_BUFFER,
       kStatusCode,
       kWebSocket
-    } = require_constants();
+    } = require_constants2();
     var { concat, toArrayBuffer, unmask } = require_buffer_util();
     var { isValidStatusCode, isValidUTF8 } = require_validation();
     var FastBuffer = Buffer[Symbol.species];
@@ -25006,7 +26049,7 @@ var require_sender = __commonJS({
       types: { isUint8Array }
     } = __require("util");
     var PerMessageDeflate2 = require_permessage_deflate();
-    var { EMPTY_BUFFER, kWebSocket, NOOP } = require_constants();
+    var { EMPTY_BUFFER, kWebSocket, NOOP } = require_constants2();
     var { isBlob, isValidStatusCode } = require_validation();
     var { mask: applyMask, toBuffer } = require_buffer_util();
     var kByteLength = /* @__PURE__ */ Symbol("kByteLength");
@@ -25496,7 +26539,7 @@ var require_sender = __commonJS({
 var require_event_target = __commonJS({
   "node_modules/ws/lib/event-target.js"(exports, module) {
     "use strict";
-    var { kForOnEventAttribute, kListener } = require_constants();
+    var { kForOnEventAttribute, kListener } = require_constants2();
     var kCode = /* @__PURE__ */ Symbol("kCode");
     var kData = /* @__PURE__ */ Symbol("kData");
     var kError = /* @__PURE__ */ Symbol("kError");
@@ -25901,7 +26944,7 @@ var require_websocket = __commonJS({
       kStatusCode,
       kWebSocket,
       NOOP
-    } = require_constants();
+    } = require_constants2();
     var {
       EventTarget: { addEventListener, removeEventListener }
     } = require_event_target();
@@ -26965,7 +28008,7 @@ var require_websocket_server = __commonJS({
     var PerMessageDeflate2 = require_permessage_deflate();
     var subprotocol2 = require_subprotocol();
     var WebSocket2 = require_websocket();
-    var { CLOSE_TIMEOUT, GUID, kWebSocket } = require_constants();
+    var { CLOSE_TIMEOUT, GUID, kWebSocket } = require_constants2();
     var keyRegex = /^[+/0-9A-Za-z]{22}==$/;
     var RUNNING = 0;
     var CLOSING = 1;
@@ -27374,7 +28417,7 @@ import crypto9 from "node:crypto";
 import fs7 from "node:fs";
 import http2 from "node:http";
 import os5 from "node:os";
-import path6 from "node:path";
+import path7 from "node:path";
 import zlib from "node:zlib";
 
 // shared/logic.ts
@@ -31366,11 +32409,12 @@ function createSubfolderInDir(parentDir, rawFolderName) {
 }
 
 // server/remoteTunnel.ts
+var import_cloudflared = __toESM(require_lib3(), 1);
 import { spawn as spawn3 } from "node:child_process";
 import crypto2 from "node:crypto";
 import fs3 from "node:fs";
 import http from "node:http";
-import { bin as cloudflaredBin, install as installCloudflared } from "cloudflared";
+import path3 from "node:path";
 var PATTERN_TOKEN_REGEX = /^[A-Za-z0-9_-]{16,128}$/;
 var REMOTE_GATEWAY_SECRET_HEADER = "x-riparadesk-remote-gateway";
 var REMOTE_CLIENT_IP_HEADER = "x-riparadesk-remote-ip";
@@ -31714,9 +32758,13 @@ function createRemoteCustomerTunnelManager(options) {
     stopTunnelChild();
     try {
       const gwPort = await ensureGatewayStarted();
-      let executablePath = cloudflaredBin;
+      const binName = process.platform === "win32" ? "cloudflared.exe" : "cloudflared";
+      const customBin = (process.env.CLOUDFLARED_BIN || "").trim();
+      const writableDataDir = (process.env.NAS_DB_DIR || "").trim();
+      let executablePath = customBin ? customBin : fs3.existsSync(import_cloudflared.bin) ? import_cloudflared.bin : writableDataDir ? path3.join(path3.resolve(writableDataDir), "bin", binName) : import_cloudflared.bin;
       if (!fs3.existsSync(executablePath)) {
-        executablePath = await installCloudflared(cloudflaredBin);
+        fs3.mkdirSync(path3.dirname(executablePath), { recursive: true });
+        executablePath = await (0, import_cloudflared.install)(executablePath);
       }
       const gatewayUrl = `http://127.0.0.1:${gwPort}`;
       const child = spawn3(
@@ -32081,12 +33129,12 @@ import crypto6 from "node:crypto";
 import crypto5 from "node:crypto";
 import fs6 from "node:fs";
 import os3 from "node:os";
-import path5 from "node:path";
+import path6 from "node:path";
 
 // server/mediaStore.ts
 import crypto3 from "node:crypto";
 import fs4 from "node:fs";
-import path3 from "node:path";
+import path4 from "node:path";
 var MEDIA_URL_PREFIX = "/api/media/";
 var SAFE_MEDIA_FILENAME_REGEX = /^[a-f0-9]{32}\.(?:png|jpg|jpeg|webp|gif|pdf)$/;
 var SAFE_MEDIA_URL_REGEX = /^\/api\/media\/([a-f0-9]{32}\.(?:png|jpg|jpeg|webp|gif|pdf))$/;
@@ -32120,7 +33168,7 @@ function extractMediaFilenameFromUrl(value) {
 var MAX_SINGLE_MEDIA_BLOB_BYTES = 25 * 1024 * 1024;
 var LocalMediaStore = class {
   constructor(baseDir, hmacKeyHex, customMediaDir) {
-    this.mediaDir = customMediaDir ? path3.resolve(customMediaDir) : path3.join(baseDir, "media");
+    this.mediaDir = customMediaDir ? path4.resolve(customMediaDir) : path4.join(baseDir, "media");
     this.hmacKey = Buffer.from(hmacKeyHex, "hex");
     fs4.mkdirSync(this.mediaDir, { recursive: true });
   }
@@ -32132,13 +33180,13 @@ var LocalMediaStore = class {
    * copies all existing valid media files from the previous folder so no attachments are lost.
    */
   setMediaDir(nextMediaDir, options) {
-    const resolvedNext = path3.resolve(nextMediaDir);
+    const resolvedNext = path4.resolve(nextMediaDir);
     fs4.mkdirSync(resolvedNext, { recursive: true });
-    const probePath = path3.resolve(
+    const probePath = path4.resolve(
       resolvedNext,
       `.riparasoft-write-probe-${process.pid}-${Date.now()}-${crypto3.randomBytes(3).toString("hex")}`
     );
-    const nextBoundary = resolvedNext.endsWith(path3.sep) ? resolvedNext : resolvedNext + path3.sep;
+    const nextBoundary = resolvedNext.endsWith(path4.sep) ? resolvedNext : resolvedNext + path4.sep;
     if (!probePath.startsWith(nextBoundary)) {
       throw new Error("Percorso cartella media non consentito.");
     }
@@ -32154,13 +33202,13 @@ var LocalMediaStore = class {
     const isSameDir = process.platform === "win32" ? prevDir.toLowerCase() === resolvedNext.toLowerCase() : prevDir === resolvedNext;
     let migratedCount = 0;
     if (!isSameDir && options?.migrateExisting !== false && fs4.existsSync(prevDir)) {
-      const prevBoundary = prevDir.endsWith(path3.sep) ? prevDir : prevDir + path3.sep;
+      const prevBoundary = prevDir.endsWith(path4.sep) ? prevDir : prevDir + path4.sep;
       try {
         const entries = fs4.readdirSync(prevDir, { withFileTypes: true });
         for (const entry of entries) {
           if (!entry.isFile() || !SAFE_MEDIA_FILENAME_REGEX.test(entry.name)) continue;
-          const srcPath = path3.resolve(prevDir, entry.name);
-          const dstPath = path3.resolve(resolvedNext, entry.name);
+          const srcPath = path4.resolve(prevDir, entry.name);
+          const dstPath = path4.resolve(resolvedNext, entry.name);
           if (!srcPath.startsWith(prevBoundary) || !dstPath.startsWith(nextBoundary)) continue;
           if (fs4.existsSync(dstPath)) continue;
           const tmpDst = `${dstPath}.tmp-${process.pid}-${Date.now()}-${crypto3.randomBytes(3).toString("hex")}`;
@@ -32186,12 +33234,12 @@ var LocalMediaStore = class {
     return { migratedCount };
   }
   resolveMediaFilePath(filename) {
-    const safeName = path3.basename(filename);
+    const safeName = path4.basename(filename);
     if (safeName !== filename || !SAFE_MEDIA_FILENAME_REGEX.test(safeName)) {
       return null;
     }
-    const target = path3.resolve(this.mediaDir, safeName);
-    const boundary = this.mediaDir.endsWith(path3.sep) ? this.mediaDir : this.mediaDir + path3.sep;
+    const target = path4.resolve(this.mediaDir, safeName);
+    const boundary = this.mediaDir.endsWith(path4.sep) ? this.mediaDir : this.mediaDir + path4.sep;
     if (!target.startsWith(boundary)) {
       return null;
     }
@@ -32209,8 +33257,8 @@ var LocalMediaStore = class {
     if (buf.length === 0 || buf.length > MAX_SINGLE_MEDIA_BLOB_BYTES) return null;
     const digest = crypto3.createHmac("sha256", this.hmacKey).update(normalizedMime).update(":").update(buf).digest("hex").slice(0, 32);
     const filename = `${digest}.${ext}`;
-    const targetPath = path3.resolve(this.mediaDir, filename);
-    const boundary = this.mediaDir.endsWith(path3.sep) ? this.mediaDir : this.mediaDir + path3.sep;
+    const targetPath = path4.resolve(this.mediaDir, filename);
+    const boundary = this.mediaDir.endsWith(path4.sep) ? this.mediaDir : this.mediaDir + path4.sep;
     if (!targetPath.startsWith(boundary)) {
       throw new Error("Percorso file media non consentito");
     }
@@ -32414,8 +33462,8 @@ var LocalMediaStore = class {
         if (!entry.isFile()) continue;
         if (!SAFE_MEDIA_FILENAME_REGEX.test(entry.name)) continue;
         if (referenced.has(entry.name)) continue;
-        const fullPath = path3.resolve(this.mediaDir, entry.name);
-        const boundary = this.mediaDir.endsWith(path3.sep) ? this.mediaDir : this.mediaDir + path3.sep;
+        const fullPath = path4.resolve(this.mediaDir, entry.name);
+        const boundary = this.mediaDir.endsWith(path4.sep) ? this.mediaDir : this.mediaDir + path4.sep;
         if (!fullPath.startsWith(boundary)) continue;
         let fileSize = 0;
         try {
@@ -32449,7 +33497,7 @@ var LocalMediaStore = class {
           existingFiles.add(entry.name);
           let size = 0;
           try {
-            size = fs4.statSync(path3.join(this.mediaDir, entry.name)).size;
+            size = fs4.statSync(path4.join(this.mediaDir, entry.name)).size;
           } catch {
             size = 0;
           }
@@ -32489,7 +33537,7 @@ var LocalMediaStore = class {
       for (const entry of entries) {
         if (!entry.isFile() || !SAFE_MEDIA_FILENAME_REGEX.test(entry.name)) continue;
         try {
-          const stat = fs4.statSync(path3.join(this.mediaDir, entry.name));
+          const stat = fs4.statSync(path4.join(this.mediaDir, entry.name));
           fileCount += 1;
           totalBytes += stat.size;
         } catch {
@@ -32508,7 +33556,7 @@ var LocalMediaStore = class {
 // server/sqliteStore.ts
 import crypto4 from "node:crypto";
 import fs5 from "node:fs";
-import path4 from "node:path";
+import path5 from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 // shared/license.ts
@@ -32565,7 +33613,7 @@ var SCHEMA_VERSION = "1";
 var SqliteStore = class {
   constructor(dbFilePath) {
     this.dbPath = dbFilePath;
-    fs5.mkdirSync(path4.dirname(dbFilePath), { recursive: true });
+    fs5.mkdirSync(path5.dirname(dbFilePath), { recursive: true });
     this.conn = this.openWithRecovery();
   }
   isCorruptionError(err) {
@@ -33719,7 +34767,7 @@ function hasSqliteMagicHeader(buf) {
   return true;
 }
 function exportSqliteBackupFile(backupFilePath, state, mediaBlobs, meta) {
-  fs5.mkdirSync(path4.dirname(backupFilePath), { recursive: true });
+  fs5.mkdirSync(path5.dirname(backupFilePath), { recursive: true });
   const tmpPath = `${backupFilePath}.tmp-${process.pid}-${Date.now()}-${crypto4.randomBytes(3).toString("hex")}`;
   let conn = null;
   try {
@@ -34079,7 +35127,7 @@ function resolveConfiguredNasBase() {
   const rawEnv = (process.env.NAS_DB_DIR || "").trim();
   const normalizedEnv = rawEnv.replace(/^\.[\\/]/, "").replace(/[\\/]+$/, "");
   const effectiveDir = !rawEnv || normalizedEnv === "00161100" ? DEFAULT_STORAGE_DIR_NAME : rawEnv;
-  return path5.resolve(process.cwd(), effectiveDir);
+  return path6.resolve(process.cwd(), effectiveDir);
 }
 var DEFAULT_NAS_BASE = resolveConfiguredNasBase();
 var SQLITE_DB_FILENAME = "gestionale.db";
@@ -34092,8 +35140,8 @@ function resolveConfinedNasDir(subfolder) {
   if (!cleanSub) {
     return DEFAULT_NAS_BASE;
   }
-  const target = path5.resolve(DEFAULT_NAS_BASE, cleanSub);
-  if (!target.startsWith(DEFAULT_NAS_BASE + path5.sep)) {
+  const target = path6.resolve(DEFAULT_NAS_BASE, cleanSub);
+  if (!target.startsWith(DEFAULT_NAS_BASE + path6.sep)) {
     throw new Error("Percorso cartella NAS non consentito");
   }
   fs6.mkdirSync(target, { recursive: true });
@@ -34548,11 +35596,11 @@ var LocalNasDatabase = class {
   constructor(overrideBaseDir) {
     this.autoBackupInFlight = null;
     this.activeDir = overrideBaseDir ? (() => {
-      const resolved = path5.resolve(overrideBaseDir);
+      const resolved = path6.resolve(overrideBaseDir);
       fs6.mkdirSync(resolved, { recursive: true });
       return resolved;
     })() : resolveConfinedNasDir();
-    this.dbFilePath = path5.join(this.activeDir, SQLITE_DB_FILENAME);
+    this.dbFilePath = path6.join(this.activeDir, SQLITE_DB_FILENAME);
     this.sqlite = new SqliteStore(this.dbFilePath);
     this.media = new LocalMediaStore(this.activeDir, this.sqlite.getOrCreateMediaHmacKey());
     this.data = this.loadOrInitialize();
@@ -34835,10 +35883,10 @@ var LocalNasDatabase = class {
       if (cleanFolder.includes("\0") || cleanFolder.split(/[\\/]/).includes("..")) {
         throw new Error("Cartella di salvataggio non consentita");
       }
-      return { folder: cleanFolder, fullPath: path5.resolve(cleanFolder) };
+      return { folder: cleanFolder, fullPath: path6.resolve(cleanFolder) };
     }
-    const fullPath = path5.resolve(this.activeDir, cleanFolder);
-    const boundary = this.activeDir.endsWith(path5.sep) ? this.activeDir : this.activeDir + path5.sep;
+    const fullPath = path6.resolve(this.activeDir, cleanFolder);
+    const boundary = this.activeDir.endsWith(path6.sep) ? this.activeDir : this.activeDir + path6.sep;
     if (!fullPath.startsWith(boundary)) {
       throw new Error("Cartella di salvataggio non consentita");
     }
@@ -34852,10 +35900,10 @@ var LocalNasDatabase = class {
       if (cleanFolder.includes("\0") || cleanFolder.split(/[\\/]/).includes("..")) {
         throw new Error("Cartella di salvataggio media non consentita");
       }
-      return { folder: cleanFolder, fullPath: path5.resolve(cleanFolder) };
+      return { folder: cleanFolder, fullPath: path6.resolve(cleanFolder) };
     }
-    const fullPath = path5.resolve(this.activeDir, cleanFolder);
-    const boundary = this.activeDir.endsWith(path5.sep) ? this.activeDir : this.activeDir + path5.sep;
+    const fullPath = path6.resolve(this.activeDir, cleanFolder);
+    const boundary = this.activeDir.endsWith(path6.sep) ? this.activeDir : this.activeDir + path6.sep;
     if (!fullPath.startsWith(boundary)) {
       throw new Error("Cartella di salvataggio media non consentita");
     }
@@ -34890,7 +35938,7 @@ var LocalNasDatabase = class {
         const relTop = sanitizeBackupFolderPath(entry.name);
         found.add(relTop);
         try {
-          const subEntries = fs6.readdirSync(path5.join(this.activeDir, entry.name), {
+          const subEntries = fs6.readdirSync(path6.join(this.activeDir, entry.name), {
             withFileTypes: true
           });
           for (const sub of subEntries) {
@@ -34912,7 +35960,7 @@ var LocalNasDatabase = class {
       const records = [];
       for (const entry of entries) {
         if (!entry.isFile() || !isValidSqliteBackupFilename(entry.name)) continue;
-        const filePath = path5.join(fullPath, entry.name);
+        const filePath = path6.join(fullPath, entry.name);
         let stat;
         try {
           stat = fs6.statSync(filePath);
@@ -34976,7 +36024,7 @@ var LocalNasDatabase = class {
     };
   }
   resolveDownloadableBackupPath(filename, folder) {
-    const safeName = path5.basename(filename);
+    const safeName = path6.basename(filename);
     if (safeName !== filename || !isValidSqliteBackupFilename(safeName)) {
       return null;
     }
@@ -34987,7 +36035,7 @@ var LocalNasDatabase = class {
     if (typeof folder === "string" && folder.trim()) {
       const cleanRequested = sanitizeBackupFolderPath(folder);
       if (isAbsoluteBackupPath(cleanRequested)) {
-        const isConfiguredAbsolute = isAbsoluteBackupPath(configuredFolder) && (process.platform === "win32" ? path5.resolve(cleanRequested).toLowerCase() === path5.resolve(configuredFolder).toLowerCase() : path5.resolve(cleanRequested) === path5.resolve(configuredFolder));
+        const isConfiguredAbsolute = isAbsoluteBackupPath(configuredFolder) && (process.platform === "win32" ? path6.resolve(cleanRequested).toLowerCase() === path6.resolve(configuredFolder).toLowerCase() : path6.resolve(cleanRequested) === path6.resolve(configuredFolder));
         if (!isConfiguredAbsolute) {
           return null;
         }
@@ -35002,8 +36050,8 @@ var LocalNasDatabase = class {
     } catch {
       return null;
     }
-    const target = path5.resolve(fullPath, safeName);
-    const boundary = fullPath.endsWith(path5.sep) ? fullPath : fullPath + path5.sep;
+    const target = path6.resolve(fullPath, safeName);
+    const boundary = fullPath.endsWith(path6.sep) ? fullPath : fullPath + path6.sep;
     if (!target.startsWith(boundary)) {
       return null;
     }
@@ -35021,7 +36069,7 @@ var LocalNasDatabase = class {
     const stamp = nowIso.replace(/[:.]/g, "-");
     const uniqueSuffix = crypto5.randomBytes(2).toString("hex");
     const filename = `backup-sqlite-${trigger}-${stamp}-${uniqueSuffix}.db`;
-    const backupPath = path5.join(backupsDir, filename);
+    const backupPath = path6.join(backupsDir, filename);
     const attachmentsSummary = this.getAttachmentsSummary();
     const mediaBlobs = this.media.readReferencedMediaBlobs(this.data);
     const sizeBytes = exportSqliteBackupFile(
@@ -35071,7 +36119,7 @@ var LocalNasDatabase = class {
         "Il file selezionato non \xE8 un database SQLite valido (.db / .sqlite)."
       );
     }
-    const tmpFilePath = path5.join(
+    const tmpFilePath = path6.join(
       os3.tmpdir(),
       `riparadesk-sqlite-${process.pid}-${Date.now()}-${crypto5.randomBytes(6).toString("hex")}.db`
     );
@@ -35097,7 +36145,7 @@ var LocalNasDatabase = class {
       const parsed = readSqliteBackupFile(tmpFilePath, { includeMediaBlobs: false });
       return {
         valid: true,
-        filename: path5.basename(filename || "backup.db"),
+        filename: path6.basename(filename || "backup.db"),
         format: parsed.format,
         createdAt: parsed.createdAt,
         counts: parsed.counts
@@ -35201,7 +36249,7 @@ var LocalNasDatabase = class {
     snapshotCopy.settings.nasFolderLabel = cleanLabel;
     this.sqlite.close();
     this.activeDir = nextDir;
-    this.dbFilePath = path5.join(nextDir, SQLITE_DB_FILENAME);
+    this.dbFilePath = path6.join(nextDir, SQLITE_DB_FILENAME);
     this.sqlite = new SqliteStore(this.dbFilePath);
     const { fullPath: nextMediaDir } = this.resolveMediaDir(
       snapshotCopy.settings.autoBackup?.mediaFolder
@@ -40105,7 +41153,7 @@ async function startServer() {
     }
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.type("application/x-sqlite3");
-    res.download(filePath, path6.basename(filePath));
+    res.download(filePath, path7.basename(filePath));
   });
   app.post("/api/nas/backup", requireAuth, async (req, res) => {
     const actorId = req.headers["x-client-id"];
@@ -40377,10 +41425,10 @@ async function startServer() {
     viteServer = createdVite;
     app.use(createdVite.middlewares);
   } else {
-    const distDir = process.env.STATIC_DIST_DIR ? path6.resolve(process.env.STATIC_DIST_DIR) : path6.resolve(process.cwd(), "dist");
+    const distDir = process.env.STATIC_DIST_DIR ? path7.resolve(process.env.STATIC_DIST_DIR) : path7.resolve(process.cwd(), "dist");
     app.use(import_express.default.static(distDir));
     app.get("*", (_req, res) => {
-      const indexFile = path6.join(distDir, "index.html");
+      const indexFile = path7.join(distDir, "index.html");
       if (fs7.existsSync(indexFile)) {
         res.sendFile(indexFile);
       } else {

@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import { bin as cloudflaredBin, install as installCloudflared } from 'cloudflared';
 
 export const PATTERN_TOKEN_REGEX = /^[A-Za-z0-9_-]{16,128}$/;
@@ -521,10 +522,20 @@ export function createRemoteCustomerTunnelManager(options: {
     try {
       const gwPort = await ensureGatewayStarted();
 
-      // Ensure the cloudflared binary is installed (downloads once if missing)
-      let executablePath = cloudflaredBin;
+      // Ensure the cloudflared binary is installed in a writable path (downloads once if missing)
+      const binName = process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared';
+      const customBin = (process.env.CLOUDFLARED_BIN || '').trim();
+      const writableDataDir = (process.env.NAS_DB_DIR || '').trim();
+      let executablePath = customBin
+        ? customBin
+        : fs.existsSync(cloudflaredBin)
+          ? cloudflaredBin
+          : writableDataDir
+            ? path.join(path.resolve(writableDataDir), 'bin', binName)
+            : cloudflaredBin;
       if (!fs.existsSync(executablePath)) {
-        executablePath = await installCloudflared(cloudflaredBin);
+        fs.mkdirSync(path.dirname(executablePath), { recursive: true });
+        executablePath = await installCloudflared(executablePath);
       }
 
       const gatewayUrl = `http://127.0.0.1:${gwPort}`;
