@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type os from 'node:os';
-import { extractLanIpv4Addresses, formatLanStartupBanner } from './lan';
+import {
+  extractLanIpv4Addresses,
+  formatLanStartupBanner,
+  resolveSmartphoneBaseOrigin,
+} from './lan';
 
 function makeIface(
   address: string,
@@ -45,4 +49,41 @@ test('formatLanStartupBanner handles empty LAN list gracefully', () => {
   const banner = formatLanStartupBanner(3000, [], false);
   assert.match(banner, /http:\/\/localhost:3000/);
   assert.match(banner, /Nessun indirizzo IPv4 di rete rilevato/);
+});
+
+test('extractLanIpv4Addresses prioritizes physical Wi-Fi/Ethernet over Windows vEthernet/WSL', () => {
+  const result = extractLanIpv4Addresses({
+    'vEthernet (WSL)': [makeIface('192.168.56.1', 'IPv4', false)],
+    'Wi-Fi': [makeIface('192.168.1.42', 'IPv4', false)],
+  });
+  assert.equal(result[0], '192.168.1.42');
+  assert.equal(result[1], '192.168.56.1');
+});
+
+test('resolveSmartphoneBaseOrigin replaces 127.0.0.1/localhost with LAN IP and preserves public origins', () => {
+  assert.equal(
+    resolveSmartphoneBaseOrigin({
+      requestOrigin: 'http://127.0.0.1:3000',
+      lanIps: ['192.168.1.42'],
+      port: 3000,
+    }),
+    'http://192.168.1.42:3000'
+  );
+  assert.equal(
+    resolveSmartphoneBaseOrigin({
+      requestOrigin: 'https://riparadesk.example.com',
+      lanIps: ['192.168.1.42'],
+      port: 3000,
+    }),
+    'https://riparadesk.example.com'
+  );
+  assert.equal(
+    resolveSmartphoneBaseOrigin({
+      requestOrigin: 'http://127.0.0.1:3000',
+      publicAppUrl: 'https://negozio.mio-dominio.it/',
+      lanIps: ['192.168.1.42'],
+      port: 3000,
+    }),
+    'https://negozio.mio-dominio.it'
+  );
 });

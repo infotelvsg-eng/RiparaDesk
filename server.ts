@@ -16,6 +16,7 @@ import {
   generateReceiptPdf,
 } from './shared/receiptPdf';
 import {
+  buildPrinterTestPageHtml,
   discoverSystemPrinters,
   sendPdfToSystemPrinter,
 } from './server/printerService';
@@ -23,6 +24,7 @@ import {
   extractLanIpv4Addresses,
   formatLanStartupBanner,
   openUrlInDefaultBrowser,
+  resolveSmartphoneBaseOrigin,
 } from './server/lan';
 import {
   canLaunchNativeFolderPicker,
@@ -1570,6 +1572,27 @@ async function startServer() {
     return f || l || 'Cliente';
   };
 
+    const getSmartphoneBaseOrigin = (reqObj: express.Request): string => {
+      const forwardedProto = String(reqObj.headers['x-forwarded-proto'] || '')
+        .split(',')[0]
+        ?.trim();
+      const proto =
+        forwardedProto === 'https' || forwardedProto === 'http'
+          ? forwardedProto
+          : reqObj.protocol || 'http';
+      const forwardedHost = String(reqObj.headers['x-forwarded-host'] || '')
+        .split(',')[0]
+        ?.trim();
+      const host = forwardedHost || reqObj.get('host') || `127.0.0.1:${PORT}`;
+      const lanIps = extractLanIpv4Addresses(os.networkInterfaces());
+      return resolveSmartphoneBaseOrigin({
+        requestOrigin: `${proto}://${host}`,
+        publicAppUrl: process.env.PUBLIC_APP_URL,
+        lanIps,
+        port: PORT,
+      });
+    };
+
   app.post('/api/repairs/:id/signature-session', requireAuth, (req, res) => {
     pruneSignatureSessions();
     const repair = db.getData().repairs.find((r) => r.id === req.params.id);
@@ -1599,6 +1622,7 @@ async function startServer() {
       repairId: record.repairId,
       ticketNumber: repair.ticketNumber,
       expiresAt: record.expiresAt,
+      mobileOrigin: getSmartphoneBaseOrigin(req),
     });
   });
 
@@ -1805,6 +1829,7 @@ async function startServer() {
       operatorId: record.operatorId,
       operatorName: record.operatorName,
       expiresAt: record.expiresAt,
+      mobileOrigin: getSmartphoneBaseOrigin(req),
     });
   });
 
@@ -1900,6 +1925,7 @@ async function startServer() {
       sellerName: resolvedSellerName,
       deviceLabel: resolvedDeviceLabel,
       expiresAt: record.expiresAt,
+      mobileOrigin: getSmartphoneBaseOrigin(req),
     });
   });
 
@@ -2223,6 +2249,7 @@ async function startServer() {
       expiresAt: record.expiresAt,
       existingCount,
       maxPhotos: MAX_DEVICE_PHOTOS,
+      mobileOrigin: getSmartphoneBaseOrigin(req),
     });
   });
 
@@ -2325,6 +2352,7 @@ async function startServer() {
       expiresAt: record.expiresAt,
       existingCount,
       maxPhotos: MAX_USED_PURCHASE_DOCUMENTS,
+      mobileOrigin: getSmartphoneBaseOrigin(req),
     });
   });
 
@@ -2793,6 +2821,7 @@ async function startServer() {
           repairId: rec.repairId,
           ticketNumber: repair.ticketNumber,
           expiresAt: rec.expiresAt,
+          mobileOrigin: getSmartphoneBaseOrigin(req),
         });
         return;
       }
@@ -2810,6 +2839,7 @@ async function startServer() {
       repairId: record.repairId,
       ticketNumber: repair.ticketNumber,
       expiresAt: record.expiresAt,
+      mobileOrigin: getSmartphoneBaseOrigin(req),
     });
   });
 
@@ -4176,8 +4206,46 @@ async function startServer() {
         technicianName: resolvedTech?.technicianName || repair.assignedOperator || req.operator?.displayName,
       });
       const jobTitle = `${meta.title} ${repair.ticketNumber}`;
-      const result = await sendPdfToSystemPrinter(pdfBytes, effectiveProfile, jobTitle);
-      res.json(result);
+
+      // Create a short-lived local print token so the Electron Desktop app can render
+      // and print the exact receipt silently without needing any external PDF viewer.
+      let tempElectronToken: string | null = null;
+      let electronUrl: string | undefined;
+      if (process.env.ELECTRON_PRINT_BRIDGE === '1') {
+        prunePrintSessions();
+        tempElectronToken = crypto.randomBytes(24).toString('base64url');
+        const nowMs = Date.now();
+        printSessions.set(tempElectronToken, {
+          token: tempElectronToken,
+          repairId: repair.id,
+          mode: meta.mode,
+          operatorId: req.operator?.operatorId,
+          createdAt: nowMs,
+          expiresAt: nowMs + 2 * 60 * 1000,
+        });
+        const params = new URLSearchParams({
+          printToken: tempElectronToken,
+          paperFormat: effectiveProfile.paperFormat,
+          autoFit: effectiveProfile.autoFitSinglePage ? '1' : '0',
+          includeConditions: effectiveProfile.includeConditions ? '1' : '0',
+          silentElectron: '1',
+        });
+        electronUrl = `http://127.0.0.1:${PORT}/?${params.toString()}`;
+      }
+
+      try {
+        const result = await sendPdfToSystemPrinter(
+          pdfBytes,
+          effectiveProfile,
+          jobTitle,
+          electronUrl ? { url: electronUrl } : undefined
+        );
+        res.json(result);
+      } finally {
+        if (tempElectronToken) {
+          printSessions.delete(tempElectronToken);
+        }
+      }
     } catch {
       res.status(500).json({ error: 'Errore durante la preparazione della stampa diretta.' });
     }
@@ -4203,7 +4271,7 @@ async function startServer() {
           ? normalizePrintProfileConfig(body.profile, savedProfile)
           : savedProfile;
       const meta = PRINT_PROFILE_META[body.profileKey];
-      const pdfBytes = generatePrinterTestPagePdf({
+      const testPayload = {
         profileKey: body.profileKey,
         profileLabel: meta.title,
         groupLabel: meta.groupLabel,
@@ -4213,11 +4281,17 @@ async function startServer() {
           shopAddress: data.settings.shopAddress,
           shopPhone: data.settings.shopPhone,
         },
-      });
+      };
+      const pdfBytes = generatePrinterTestPagePdf(testPayload);
+      const testHtml =
+        process.env.ELECTRON_PRINT_BRIDGE === '1'
+          ? buildPrinterTestPageHtml(testPayload)
+          : undefined;
       const result = await sendPdfToSystemPrinter(
         pdfBytes,
         effectiveProfile,
-        `Prova Stampa - ${meta.groupLabel} ${meta.title}`
+        `Prova Stampa - ${meta.groupLabel} ${meta.title}`,
+        testHtml ? { html: testHtml } : undefined
       );
       res.json(result);
     } catch {

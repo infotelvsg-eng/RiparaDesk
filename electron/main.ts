@@ -1,8 +1,10 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from 'electron';
 import { fork, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { autoUpdater } from 'electron-updater';
 import {
@@ -155,6 +157,7 @@ async function startEmbeddedServer(): Promise<number> {
     env: {
       ...process.env,
       ELECTRON_RUN_AS_NODE: '1',
+      ELECTRON_PRINT_BRIDGE: '1',
       NODE_ENV: 'production',
       PORT: String(port),
       NAS_DB_DIR: dataDir,
@@ -164,6 +167,45 @@ async function startEmbeddedServer(): Promise<number> {
   });
 
   serverProcess = child;
+
+  child.on('message', (rawMsg: unknown) => {
+    if (!rawMsg || typeof rawMsg !== 'object') return;
+    const msg = rawMsg as {
+      type?: string;
+      requestId?: string;
+      url?: string;
+      html?: string;
+      printerName?: string;
+      copies?: number;
+      paperFormat?: 'a4' | 'thermal80mm';
+      orientation?: 'portrait' | 'landscape';
+    };
+    if (msg.type !== 'electron-print-job' || !msg.requestId) return;
+    const requestId = msg.requestId;
+    void executeElectronSilentPrint({
+      url: typeof msg.url === 'string' ? msg.url : undefined,
+      html: typeof msg.html === 'string' ? msg.html : undefined,
+      printerName: typeof msg.printerName === 'string' ? msg.printerName : '',
+      copies: typeof msg.copies === 'number' ? msg.copies : 1,
+      paperFormat: msg.paperFormat === 'thermal80mm' ? 'thermal80mm' : 'a4',
+      orientation: msg.orientation === 'landscape' ? 'landscape' : 'portrait',
+    })
+      .then((result) => {
+        if (child.connected) {
+          child.send({ type: 'electron-print-result', requestId, ...result });
+        }
+      })
+      .catch((err) => {
+        if (child.connected) {
+          child.send({
+            type: 'electron-print-result',
+            requestId,
+            ok: false,
+            error: err instanceof Error ? err.message : 'Errore stampa silenziosa Electron.',
+          });
+        }
+      });
+  });
 
   child.stdout?.on('data', (chunk) => {
     const text = String(chunk).trim();
@@ -206,6 +248,159 @@ async function startEmbeddedServer(): Promise<number> {
   ]);
 
   return port;
+}
+
+async function executeElectronSilentPrint(job: {
+  url?: string;
+  html?: string;
+  printerName: string;
+  copies: number;
+  paperFormat: 'a4' | 'thermal80mm';
+  orientation: 'portrait' | 'landscape';
+}): Promise<{ ok: boolean; printerName?: string; error?: string }> {
+  const isThermal = job.paperFormat === 'thermal80mm';
+  const copies = Math.min(10, Math.max(1, Math.round(job.copies || 1)));
+  let tempHtmlPath: string | null = null;
+  let printWin: BrowserWindow | null = null;
+
+  try {
+    printWin = new BrowserWindow({
+      show: false,
+      width: isThermal ? 320 : 920,
+      height: 1120,
+      backgroundColor: '#ffffff',
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webSecurity: true,
+      },
+    });
+
+    if (job.url) {
+      if (!isSameLocalAppOrigin(job.url, activeServerPort)) {
+        return { ok: false, error: 'Origine URL di stampa non consentita.' };
+      }
+      await printWin.loadURL(job.url);
+
+      // Wait for React receipt, logo/signatures, fonts, and A4 auto-fit to finish
+      const deadline = Date.now() + 9000;
+      while (Date.now() < deadline) {
+        if (printWin.isDestroyed()) {
+          return { ok: false, error: 'Finestra di stampa chiusa inattesamente.' };
+        }
+        const state = (await printWin.webContents.executeJavaScript(
+          '({ ready: document.documentElement.dataset.electronPrintReady === "true", err: document.documentElement.dataset.electronPrintError || "" })'
+        )) as { ready?: boolean; err?: string };
+        if (state?.err) {
+          return { ok: false, error: state.err };
+        }
+        if (state?.ready) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 80));
+      }
+    } else if (job.html) {
+      tempHtmlPath = path.join(
+        os.tmpdir(),
+        `riparadesk-print-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.html`
+      );
+      fs.writeFileSync(tempHtmlPath, job.html, 'utf8');
+      await printWin.loadFile(tempHtmlPath);
+      await new Promise((r) => setTimeout(r, 150));
+    } else {
+      return { ok: false, error: 'Contenuto di stampa mancante.' };
+    }
+
+    if (!isThermal && job.orientation === 'landscape') {
+      await printWin.webContents.insertCSS('@page { size: A4 landscape !important; margin: 8mm !important; }');
+    }
+
+    const availablePrinters = await printWin.webContents.getPrintersAsync();
+    const requested = job.printerName.trim();
+    let resolvedDeviceName = requested;
+    if (requested) {
+      const exact = availablePrinters.find(
+        (p) => p.name === requested || p.displayName === requested
+      );
+      const ciMatch =
+        exact ||
+        availablePrinters.find(
+          (p) =>
+            p.name.toLowerCase() === requested.toLowerCase() ||
+            (p.displayName || '').toLowerCase() === requested.toLowerCase()
+        );
+      if (ciMatch) {
+        resolvedDeviceName = ciMatch.name;
+      }
+    }
+
+    let pageSize: Electron.WebContentsPrintOptions['pageSize'] = 'A4';
+    if (isThermal) {
+      let measuredHeightPx = 600;
+      try {
+        const rawH = await printWin.webContents.executeJavaScript(
+          'Math.max(document.body?.scrollHeight || 0, document.documentElement?.scrollHeight || 0)'
+        );
+        if (typeof rawH === 'number' && Number.isFinite(rawH) && rawH > 80) {
+          measuredHeightPx = rawH;
+        }
+      } catch {
+        // fallback to default thermal height
+      }
+      // Convert CSS pixels (96 DPI) to microns (1 px = 264.583 microns) + small bottom margin
+      const heightMicrons = Math.max(
+        80_000,
+        Math.min(2_000_000, Math.ceil(measuredHeightPx * 264.583) + 12_000)
+      );
+      pageSize = { width: 80_000, height: heightMicrons };
+    }
+
+    const printOptions: Electron.WebContentsPrintOptions = {
+      silent: true,
+      printBackground: true,
+      copies,
+      landscape: !isThermal && job.orientation === 'landscape',
+      pageSize,
+      margins: { marginType: 'none' },
+      ...(resolvedDeviceName ? { deviceName: resolvedDeviceName } : {}),
+    };
+
+    const printResult = await new Promise<{ ok: boolean; error?: string }>((resolve) => {
+      const safetyTimer = setTimeout(() => {
+        resolve({ ok: false, error: 'Timeout durante l’invio della stampa alla stampante.' });
+      }, 20_000);
+
+      printWin!.webContents.print(printOptions, (success, failureReason) => {
+        clearTimeout(safetyTimer);
+        if (success) {
+          resolve({ ok: true });
+        } else {
+          resolve({
+            ok: false,
+            error: failureReason || 'Stampa silenziosa rifiutata dal driver della stampante.',
+          });
+        }
+      });
+    });
+
+    return {
+      ok: printResult.ok,
+      printerName: resolvedDeviceName || requested || 'Stampante predefinita',
+      error: printResult.error,
+    };
+  } finally {
+    if (printWin && !printWin.isDestroyed()) {
+      printWin.destroy();
+    }
+    if (tempHtmlPath) {
+      try {
+        if (fs.existsSync(tempHtmlPath)) fs.unlinkSync(tempHtmlPath);
+      } catch {
+        // ignore temp cleanup failure
+      }
+    }
+  }
 }
 
 async function stopEmbeddedServer(): Promise<void> {

@@ -32,6 +32,11 @@ export function PrintReceiptStandalonePage({ token }: PrintReceiptStandalonePage
     return param !== '0';
   }, []);
 
+  const isSilentElectron = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('silentElectron') === '1';
+  }, []);
+
   const isThermal80mm = paperFormat === 'thermal80mm';
 
   const [payload, setPayload] = useState<PublicPrintSessionPayload | null>(null);
@@ -68,9 +73,12 @@ export function PrintReceiptStandalonePage({ token }: PrintReceiptStandalonePage
       })
       .catch((err) => {
         if (!active) return;
-        setError(
-          err instanceof Error ? err.message : 'Sessione di stampa non valida o scaduta.'
-        );
+        const msg =
+          err instanceof Error ? err.message : 'Sessione di stampa non valida o scaduta.';
+        setError(msg);
+        if (isSilentElectron) {
+          document.documentElement.dataset.electronPrintError = msg;
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -78,7 +86,7 @@ export function PrintReceiptStandalonePage({ token }: PrintReceiptStandalonePage
     return () => {
       active = false;
     };
-  }, [token]);
+  }, [token, isSilentElectron]);
 
   const readyToAutoPrint = Boolean(payload && (isThermal80mm || fitMetrics?.ready));
 
@@ -127,8 +135,12 @@ export function PrintReceiptStandalonePage({ token }: PrintReceiptStandalonePage
       if (cancelled) return;
       setTimeout(() => {
         if (!cancelled) {
-          window.focus();
-          window.print();
+          if (isSilentElectron) {
+            document.documentElement.dataset.electronPrintReady = 'true';
+          } else {
+            window.focus();
+            window.print();
+          }
         }
       }, 180);
     };
@@ -137,7 +149,7 @@ export function PrintReceiptStandalonePage({ token }: PrintReceiptStandalonePage
     return () => {
       cancelled = true;
     };
-  }, [payload, readyToAutoPrint, isThermal80mm]);
+  }, [payload, readyToAutoPrint, isThermal80mm, isSilentElectron]);
 
   if (loading) {
     return (

@@ -123,7 +123,7 @@ export function AestheticProofWhatsAppModal({
         .createAestheticProofSession(repair.id)
         .then((session) => {
           if (cancelled) return;
-          const url = new URL(window.location.origin);
+          const url = new URL(session.mobileOrigin || window.location.origin);
           url.searchParams.set('proofToken', session.token);
           const fullUrl = url.toString();
           setProofUrl(fullUrl);

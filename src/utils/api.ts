@@ -939,6 +939,7 @@ export interface SignatureSessionCreateResponse {
   repairId: string;
   ticketNumber: string;
   expiresAt: number;
+  mobileOrigin?: string;
 }
 
 export interface SignatureSessionStatusResponse {
@@ -953,6 +954,7 @@ export interface OperatorSignatureSessionCreateResponse {
   operatorId?: string;
   operatorName: string;
   expiresAt: number;
+  mobileOrigin?: string;
 }
 
 export interface OperatorSignatureSessionStatusResponse {
@@ -970,6 +972,7 @@ export interface UsedPurchaseSignatureSessionCreateResponse {
   sellerName: string;
   deviceLabel: string;
   expiresAt: number;
+  mobileOrigin?: string;
 }
 
 export interface PublicSignatureSessionInfo {
@@ -991,6 +994,7 @@ export interface PhotoSessionCreateResponse {
   expiresAt: number;
   existingCount: number;
   maxPhotos: number;
+  mobileOrigin?: string;
 }
 
 export interface PhotoSessionStatusResponse {
@@ -1010,6 +1014,7 @@ export interface UsedPurchaseDocumentSessionCreateResponse {
   expiresAt: number;
   existingCount: number;
   maxPhotos: number;
+  mobileOrigin?: string;
 }
 
 export interface UsedPurchaseDocumentSessionStatusResponse {
@@ -1048,6 +1053,7 @@ export interface AestheticProofSessionCreateResponse {
   repairId: string;
   ticketNumber: string;
   expiresAt: number;
+  mobileOrigin?: string;
 }
 
 export interface PublicAestheticProofPayload {

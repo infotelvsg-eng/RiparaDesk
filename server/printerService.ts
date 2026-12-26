@@ -7,9 +7,208 @@ import { sanitizePrinterName } from '../shared/logic';
 import type {
   DirectPrintReceiptResponse,
   PrintProfileConfig,
+  PrintProfileKey,
   SystemPrinterInfo,
   SystemPrintersResponse,
 } from '../shared/types';
+
+export interface ElectronPrintSource {
+  url?: string;
+  html?: string;
+}
+
+interface ElectronPrintResultMessage {
+  type?: string;
+  requestId?: string;
+  ok?: boolean;
+  printerName?: string;
+  error?: string;
+}
+
+function isElectronPrintBridgeAvailable(): boolean {
+  return process.env.ELECTRON_PRINT_BRIDGE === '1' && typeof process.send === 'function';
+}
+
+function sendJobToElectronPrintBridge(payload: {
+  url?: string;
+  html?: string;
+  printerName: string;
+  copies: number;
+  paperFormat: 'a4' | 'thermal80mm';
+  orientation: 'portrait' | 'landscape';
+}): Promise<{ ok: boolean; printerName?: string; error?: string }> {
+  return new Promise((resolve) => {
+    if (!isElectronPrintBridgeAvailable() || typeof process.send !== 'function') {
+      resolve({ ok: false, error: 'Bridge stampa Electron non disponibile.' });
+      return;
+    }
+    const requestId = `eprint_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      process.off('message', onMessage);
+    };
+
+    const finish = (res: { ok: boolean; printerName?: string; error?: string }) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(res);
+    };
+
+    const onMessage = (raw: unknown) => {
+      if (!raw || typeof raw !== 'object') return;
+      const msg = raw as ElectronPrintResultMessage;
+      if (msg.type === 'electron-print-result' && msg.requestId === requestId) {
+        finish({
+          ok: Boolean(msg.ok),
+          printerName: typeof msg.printerName === 'string' ? msg.printerName : undefined,
+          error: typeof msg.error === 'string' ? msg.error : undefined,
+        });
+      }
+    };
+
+    const timer = setTimeout(() => {
+      finish({ ok: false, error: 'Timeout bridge stampa Electron.' });
+    }, 25_000);
+    timer.unref();
+
+    process.on('message', onMessage);
+    try {
+      process.send({
+        type: 'electron-print-job',
+        requestId,
+        ...payload,
+      });
+    } catch (err) {
+      finish({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Errore comunicazione bridge stampa Electron.',
+      });
+    }
+  });
+}
+
+function escapeHtmlText(raw: string | undefined): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function buildPrinterTestPageHtml(input: {
+  profileKey: PrintProfileKey;
+  profileLabel: string;
+  groupLabel: string;
+  profile: PrintProfileConfig;
+  shop: {
+    shopName: string;
+    shopAddress?: string;
+    shopPhone?: string;
+  };
+}): string {
+  const isThermal = input.profile.paperFormat === 'thermal80mm';
+  const nowStr = new Date().toLocaleString('it-IT', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const shopName = escapeHtmlText(input.shop.shopName || 'RiparaDesk');
+  const shopAddress = escapeHtmlText(input.shop.shopAddress || '');
+  const shopPhone = escapeHtmlText(input.shop.shopPhone || '');
+  const groupLabel = escapeHtmlText(input.groupLabel);
+  const profileLabel = escapeHtmlText(input.profileLabel);
+  const printerLabel = escapeHtmlText(input.profile.printerName || 'Predefinita di sistema');
+  const formatLabel = isThermal ? 'Termica 80 mm (rotolo)' : `Foglio A4 (${input.profile.orientation === 'landscape' ? 'Orizzontale' : 'Verticale'})`;
+  const copiesLabel = String(Math.min(10, Math.max(1, Math.round(input.profile.copies || 1))));
+
+  if (isThermal) {
+    return `<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8" />
+<title>Prova Stampa 80mm</title>
+<style>
+  @page { size: 80mm auto; margin: 1.5mm; }
+  html, body { margin: 0; padding: 0; width: 77mm; background: #fff; color: #000; font-family: "Segoe UI", Arial, sans-serif; font-size: 11px; line-height: 1.35; }
+  .wrap { padding: 3mm 2mm; }
+  .center { text-align: center; }
+  .title { font-size: 14px; font-weight: 800; margin: 0 0 2px; }
+  .sub { font-size: 10px; color: #222; margin: 0; }
+  .hr { border: none; border-top: 1px dashed #000; margin: 7px 0; }
+  .row { display: flex; justify-content: space-between; gap: 6px; margin: 3px 0; }
+  .k { font-weight: 600; }
+  .v { text-align: right; font-weight: 700; word-break: break-word; }
+  .ok { margin-top: 8px; border: 1.5px solid #000; border-radius: 4px; padding: 5px; text-align: center; font-weight: 800; font-size: 11px; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="center">
+      <p class="title">${shopName}</p>
+      ${shopAddress ? `<p class="sub">${shopAddress}</p>` : ''}
+      ${shopPhone ? `<p class="sub">Tel. ${shopPhone}</p>` : ''}
+    </div>
+    <hr class="hr" />
+    <div class="center">
+      <strong>PROVA STAMPA TERMICA 80 MM</strong>
+    </div>
+    <hr class="hr" />
+    <div class="row"><span class="k">Profilo:</span><span class="v">${groupLabel} - ${profileLabel}</span></div>
+    <div class="row"><span class="k">Stampante:</span><span class="v">${printerLabel}</span></div>
+    <div class="row"><span class="k">Formato:</span><span class="v">${formatLabel}</span></div>
+    <div class="row"><span class="k">Copie:</span><span class="v">${copiesLabel}</span></div>
+    <div class="row"><span class="k">Data/Ora:</span><span class="v">${escapeHtmlText(nowStr)}</span></div>
+    <div class="ok">STAMPA DIRETTA ATTIVA E FUNZIONANTE</div>
+  </div>
+</body>
+</html>`;
+  }
+
+  return `<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8" />
+<title>Prova Stampa A4</title>
+<style>
+  @page { size: A4 ${input.profile.orientation === 'landscape' ? 'landscape' : 'portrait'}; margin: 12mm; }
+  html, body { margin: 0; padding: 0; background: #fff; color: #0f172a; font-family: "Segoe UI", Arial, sans-serif; font-size: 13px; line-height: 1.5; }
+  .sheet { border: 2px solid #0f172a; border-radius: 10px; padding: 24px; max-width: 184mm; margin: 0 auto; }
+  .head { border-bottom: 2px solid #e2e8f0; padding-bottom: 14px; margin-bottom: 18px; }
+  .shop { font-size: 22px; font-weight: 800; margin: 0; }
+  .meta { font-size: 12px; color: #475569; margin: 4px 0 0; }
+  .badge { display: inline-block; margin-top: 10px; background: #0f172a; color: #fff; font-weight: 700; font-size: 11px; letter-spacing: 0.05em; padding: 4px 10px; border-radius: 6px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+  td { padding: 8px 10px; border-bottom: 1px solid #e2e8f0; }
+  td.k { width: 38%; font-weight: 700; color: #334155; }
+  td.v { font-weight: 600; color: #0f172a; }
+  .status { margin-top: 22px; padding: 14px 16px; border: 2px solid #059669; background: #ecfdf5; color: #065f46; border-radius: 8px; font-weight: 700; text-align: center; }
+</style>
+</head>
+<body>
+  <div class="sheet">
+    <div class="head">
+      <p class="shop">${shopName}</p>
+      ${shopAddress || shopPhone ? `<p class="meta">${[shopAddress, shopPhone ? `Tel. ${shopPhone}` : ''].filter(Boolean).join(' · ')}</p>` : ''}
+      <span class="badge">PAGINA DI PROVA STAMPA DIRETTA</span>
+    </div>
+    <table>
+      <tr><td class="k">Profilo configurato</td><td class="v">${groupLabel} — ${profileLabel}</td></tr>
+      <tr><td class="k">Stampante assegnata</td><td class="v">${printerLabel}</td></tr>
+      <tr><td class="k">Formato carta</td><td class="v">${formatLabel}</td></tr>
+      <tr><td class="k">Numero copie</td><td class="v">${copiesLabel}</td></tr>
+      <tr><td class="k">Data e ora test</td><td class="v">${escapeHtmlText(nowStr)}</td></tr>
+    </table>
+    <div class="status">Verifica completata: la stampa diretta Windows funziona correttamente senza lettore PDF esterno.</div>
+  </div>
+</body>
+</html>`;
+}
 
 function execFileSafe(
   file: string,
@@ -303,7 +502,8 @@ function scheduleTempFileCleanup(filePath: string, delayMs: number): void {
 export async function sendPdfToSystemPrinter(
   pdfBytes: Uint8Array,
   profile: PrintProfileConfig,
-  jobTitle: string
+  jobTitle: string,
+  electronSource?: ElectronPrintSource
 ): Promise<DirectPrintReceiptResponse> {
   const safePrinter = sanitizePrinterName(profile.printerName);
   const copies = Math.min(10, Math.max(1, Math.round(profile.copies || 1)));
@@ -338,6 +538,41 @@ export async function sendPdfToSystemPrinter(
       paperFormat: profile.paperFormat,
       message: `La stampante «${safePrinter}» non risulta disponibile su questo server. Apertura della finestra di stampa con le impostazioni salvate.`,
       fallbackReason: 'printer_not_found',
+    };
+  }
+
+  // Preferred path inside the Windows/Desktop Electron app: native Chromium silent print
+  // (works on all Windows 10/11 PCs with zero dependency on external PDF readers)
+  if (electronSource && (electronSource.url || electronSource.html) && isElectronPrintBridgeAvailable()) {
+    const electronRes = await sendJobToElectronPrintBridge({
+      url: electronSource.url,
+      html: electronSource.html,
+      printerName: targetPrinter,
+      copies,
+      paperFormat: profile.paperFormat,
+      orientation: profile.orientation === 'landscape' ? 'landscape' : 'portrait',
+    });
+
+    if (electronRes.ok) {
+      const usedName = electronRes.printerName || targetPrinter || 'Stampante predefinita';
+      return {
+        ok: true,
+        printedDirectly: true,
+        printerName: usedName,
+        copies,
+        paperFormat: profile.paperFormat,
+        message: `Stampa inviata direttamente a «${usedName}» (${copies} ${copies === 1 ? 'copia' : 'copie'}).`,
+      };
+    }
+
+    return {
+      ok: true,
+      printedDirectly: false,
+      printerName: targetPrinter || 'Predefinita Windows',
+      copies,
+      paperFormat: profile.paperFormat,
+      message: `Stampa diretta non riuscita su «${targetPrinter || 'Stampante predefinita'}» (${electronRes.error || 'errore driver'}). Apertura finestra di stampa.`,
+      fallbackReason: electronRes.error || 'electron_silent_print_failed',
     };
   }
 

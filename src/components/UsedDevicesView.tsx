@@ -594,7 +594,7 @@ export function UsedDevicesView({
         sellerName: sellerName || undefined,
         deviceLabel: deviceLabel || undefined,
       });
-      const url = new URL(window.location.origin);
+      const url = new URL(session.mobileOrigin || window.location.origin);
       url.searchParams.set('signToken', session.token);
       const fullUrl = url.toString();
       const qrDataUrl = await QRCode.toDataURL(fullUrl, {
@@ -653,7 +653,7 @@ export function UsedDevicesView({
         deviceLabel: deviceLabel || undefined,
         existingCount: form.documentAttachments.length,
       });
-      const url = new URL(window.location.origin);
+      const url = new URL(session.mobileOrigin || window.location.origin);
       url.searchParams.set('photoToken', session.token);
       const fullUrl = url.toString();
       const qrDataUrl = await QRCode.toDataURL(fullUrl, {

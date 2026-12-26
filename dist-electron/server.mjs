@@ -31737,6 +31737,158 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+function isElectronPrintBridgeAvailable() {
+  return process.env.ELECTRON_PRINT_BRIDGE === "1" && typeof process.send === "function";
+}
+function sendJobToElectronPrintBridge(payload) {
+  return new Promise((resolve) => {
+    if (!isElectronPrintBridgeAvailable() || typeof process.send !== "function") {
+      resolve({ ok: false, error: "Bridge stampa Electron non disponibile." });
+      return;
+    }
+    const requestId = `eprint_${Date.now()}_${crypto.randomBytes(6).toString("hex")}`;
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      process.off("message", onMessage);
+    };
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(res);
+    };
+    const onMessage = (raw) => {
+      if (!raw || typeof raw !== "object") return;
+      const msg = raw;
+      if (msg.type === "electron-print-result" && msg.requestId === requestId) {
+        finish({
+          ok: Boolean(msg.ok),
+          printerName: typeof msg.printerName === "string" ? msg.printerName : void 0,
+          error: typeof msg.error === "string" ? msg.error : void 0
+        });
+      }
+    };
+    const timer = setTimeout(() => {
+      finish({ ok: false, error: "Timeout bridge stampa Electron." });
+    }, 25e3);
+    timer.unref();
+    process.on("message", onMessage);
+    try {
+      process.send({
+        type: "electron-print-job",
+        requestId,
+        ...payload
+      });
+    } catch (err) {
+      finish({
+        ok: false,
+        error: err instanceof Error ? err.message : "Errore comunicazione bridge stampa Electron."
+      });
+    }
+  });
+}
+function escapeHtmlText(raw) {
+  return String(raw ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function buildPrinterTestPageHtml(input) {
+  const isThermal = input.profile.paperFormat === "thermal80mm";
+  const nowStr = (/* @__PURE__ */ new Date()).toLocaleString("it-IT", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+  const shopName = escapeHtmlText(input.shop.shopName || "RiparaDesk");
+  const shopAddress = escapeHtmlText(input.shop.shopAddress || "");
+  const shopPhone = escapeHtmlText(input.shop.shopPhone || "");
+  const groupLabel = escapeHtmlText(input.groupLabel);
+  const profileLabel = escapeHtmlText(input.profileLabel);
+  const printerLabel = escapeHtmlText(input.profile.printerName || "Predefinita di sistema");
+  const formatLabel = isThermal ? "Termica 80 mm (rotolo)" : `Foglio A4 (${input.profile.orientation === "landscape" ? "Orizzontale" : "Verticale"})`;
+  const copiesLabel = String(Math.min(10, Math.max(1, Math.round(input.profile.copies || 1))));
+  if (isThermal) {
+    return `<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8" />
+<title>Prova Stampa 80mm</title>
+<style>
+  @page { size: 80mm auto; margin: 1.5mm; }
+  html, body { margin: 0; padding: 0; width: 77mm; background: #fff; color: #000; font-family: "Segoe UI", Arial, sans-serif; font-size: 11px; line-height: 1.35; }
+  .wrap { padding: 3mm 2mm; }
+  .center { text-align: center; }
+  .title { font-size: 14px; font-weight: 800; margin: 0 0 2px; }
+  .sub { font-size: 10px; color: #222; margin: 0; }
+  .hr { border: none; border-top: 1px dashed #000; margin: 7px 0; }
+  .row { display: flex; justify-content: space-between; gap: 6px; margin: 3px 0; }
+  .k { font-weight: 600; }
+  .v { text-align: right; font-weight: 700; word-break: break-word; }
+  .ok { margin-top: 8px; border: 1.5px solid #000; border-radius: 4px; padding: 5px; text-align: center; font-weight: 800; font-size: 11px; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="center">
+      <p class="title">${shopName}</p>
+      ${shopAddress ? `<p class="sub">${shopAddress}</p>` : ""}
+      ${shopPhone ? `<p class="sub">Tel. ${shopPhone}</p>` : ""}
+    </div>
+    <hr class="hr" />
+    <div class="center">
+      <strong>PROVA STAMPA TERMICA 80 MM</strong>
+    </div>
+    <hr class="hr" />
+    <div class="row"><span class="k">Profilo:</span><span class="v">${groupLabel} - ${profileLabel}</span></div>
+    <div class="row"><span class="k">Stampante:</span><span class="v">${printerLabel}</span></div>
+    <div class="row"><span class="k">Formato:</span><span class="v">${formatLabel}</span></div>
+    <div class="row"><span class="k">Copie:</span><span class="v">${copiesLabel}</span></div>
+    <div class="row"><span class="k">Data/Ora:</span><span class="v">${escapeHtmlText(nowStr)}</span></div>
+    <div class="ok">STAMPA DIRETTA ATTIVA E FUNZIONANTE</div>
+  </div>
+</body>
+</html>`;
+  }
+  return `<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8" />
+<title>Prova Stampa A4</title>
+<style>
+  @page { size: A4 ${input.profile.orientation === "landscape" ? "landscape" : "portrait"}; margin: 12mm; }
+  html, body { margin: 0; padding: 0; background: #fff; color: #0f172a; font-family: "Segoe UI", Arial, sans-serif; font-size: 13px; line-height: 1.5; }
+  .sheet { border: 2px solid #0f172a; border-radius: 10px; padding: 24px; max-width: 184mm; margin: 0 auto; }
+  .head { border-bottom: 2px solid #e2e8f0; padding-bottom: 14px; margin-bottom: 18px; }
+  .shop { font-size: 22px; font-weight: 800; margin: 0; }
+  .meta { font-size: 12px; color: #475569; margin: 4px 0 0; }
+  .badge { display: inline-block; margin-top: 10px; background: #0f172a; color: #fff; font-weight: 700; font-size: 11px; letter-spacing: 0.05em; padding: 4px 10px; border-radius: 6px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+  td { padding: 8px 10px; border-bottom: 1px solid #e2e8f0; }
+  td.k { width: 38%; font-weight: 700; color: #334155; }
+  td.v { font-weight: 600; color: #0f172a; }
+  .status { margin-top: 22px; padding: 14px 16px; border: 2px solid #059669; background: #ecfdf5; color: #065f46; border-radius: 8px; font-weight: 700; text-align: center; }
+</style>
+</head>
+<body>
+  <div class="sheet">
+    <div class="head">
+      <p class="shop">${shopName}</p>
+      ${shopAddress || shopPhone ? `<p class="meta">${[shopAddress, shopPhone ? `Tel. ${shopPhone}` : ""].filter(Boolean).join(" \xB7 ")}</p>` : ""}
+      <span class="badge">PAGINA DI PROVA STAMPA DIRETTA</span>
+    </div>
+    <table>
+      <tr><td class="k">Profilo configurato</td><td class="v">${groupLabel} \u2014 ${profileLabel}</td></tr>
+      <tr><td class="k">Stampante assegnata</td><td class="v">${printerLabel}</td></tr>
+      <tr><td class="k">Formato carta</td><td class="v">${formatLabel}</td></tr>
+      <tr><td class="k">Numero copie</td><td class="v">${copiesLabel}</td></tr>
+      <tr><td class="k">Data e ora test</td><td class="v">${escapeHtmlText(nowStr)}</td></tr>
+    </table>
+    <div class="status">Verifica completata: la stampa diretta Windows funziona correttamente senza lettore PDF esterno.</div>
+  </div>
+</body>
+</html>`;
+}
 function execFileSafe(file, args, options) {
   return new Promise((resolve) => {
     try {
@@ -31966,7 +32118,7 @@ function scheduleTempFileCleanup(filePath, delayMs) {
   }, delayMs);
   timer.unref();
 }
-async function sendPdfToSystemPrinter(pdfBytes, profile, jobTitle) {
+async function sendPdfToSystemPrinter(pdfBytes, profile, jobTitle, electronSource) {
   const safePrinter = sanitizePrinterName(profile.printerName);
   const copies = Math.min(10, Math.max(1, Math.round(profile.copies || 1)));
   const safeTitle = (jobTitle || "RiparaSoft Ricevuta").replace(/[\u0000-\u001F\u007F]/g, "").trim().slice(0, 80) || "RiparaSoft";
@@ -31992,6 +32144,36 @@ async function sendPdfToSystemPrinter(pdfBytes, profile, jobTitle) {
       paperFormat: profile.paperFormat,
       message: `La stampante \xAB${safePrinter}\xBB non risulta disponibile su questo server. Apertura della finestra di stampa con le impostazioni salvate.`,
       fallbackReason: "printer_not_found"
+    };
+  }
+  if (electronSource && (electronSource.url || electronSource.html) && isElectronPrintBridgeAvailable()) {
+    const electronRes = await sendJobToElectronPrintBridge({
+      url: electronSource.url,
+      html: electronSource.html,
+      printerName: targetPrinter,
+      copies,
+      paperFormat: profile.paperFormat,
+      orientation: profile.orientation === "landscape" ? "landscape" : "portrait"
+    });
+    if (electronRes.ok) {
+      const usedName = electronRes.printerName || targetPrinter || "Stampante predefinita";
+      return {
+        ok: true,
+        printedDirectly: true,
+        printerName: usedName,
+        copies,
+        paperFormat: profile.paperFormat,
+        message: `Stampa inviata direttamente a \xAB${usedName}\xBB (${copies} ${copies === 1 ? "copia" : "copie"}).`
+      };
+    }
+    return {
+      ok: true,
+      printedDirectly: false,
+      printerName: targetPrinter || "Predefinita Windows",
+      copies,
+      paperFormat: profile.paperFormat,
+      message: `Stampa diretta non riuscita su \xAB${targetPrinter || "Stampante predefinita"}\xBB (${electronRes.error || "errore driver"}). Apertura finestra di stampa.`,
+      fallbackReason: electronRes.error || "electron_silent_print_failed"
     };
   }
   const tmpFile = path.join(
@@ -32108,33 +32290,70 @@ async function sendPdfToSystemPrinter(pdfBytes, profile, jobTitle) {
 
 // server/lan.ts
 import { spawn } from "node:child_process";
-function getLanPriority(ip) {
-  if (ip.startsWith("192.168.")) return 0;
-  if (ip.startsWith("10.")) return 1;
+var VIRTUAL_INTERFACE_REGEX = /vethernet|wsl|hyper-v|virtualbox|vmware|vbox|docker|tailscale|zerotier|hamachi|loopback|virbr|^br-|^utun|^tun|^tap/i;
+function getLanPriority(ip, isVirtual) {
+  const virtualPenalty = isVirtual ? 10 : 0;
+  if (ip.startsWith("192.168.")) return virtualPenalty + 0;
+  if (ip.startsWith("10.")) return virtualPenalty + 1;
   const parts = ip.split(".");
   if (parts[0] === "172") {
     const second = Number.parseInt(parts[1] || "", 10);
-    if (second >= 16 && second <= 31) return 2;
+    if (second >= 16 && second <= 31) return virtualPenalty + 2;
   }
-  return 3;
+  return virtualPenalty + 3;
 }
 function extractLanIpv4Addresses(interfaces) {
-  const seen = /* @__PURE__ */ new Set();
-  for (const entries of Object.values(interfaces)) {
+  const priorityByIp = /* @__PURE__ */ new Map();
+  for (const [ifaceName, entries] of Object.entries(interfaces)) {
     if (!entries) continue;
+    const isVirtual = VIRTUAL_INTERFACE_REGEX.test(ifaceName);
     for (const info of entries) {
       if (!info || info.internal) continue;
       const isIpv4 = info.family === "IPv4" || info.family === 4;
       if (!isIpv4) continue;
       const addr = (info.address || "").trim();
       if (!addr || addr.startsWith("127.") || addr.startsWith("169.254.")) continue;
-      seen.add(addr);
+      const prio = getLanPriority(addr, isVirtual);
+      const existing = priorityByIp.get(addr);
+      if (existing === void 0 || prio < existing) {
+        priorityByIp.set(addr, prio);
+      }
     }
   }
-  return Array.from(seen).sort((a, b) => {
-    const diff = getLanPriority(a) - getLanPriority(b);
-    return diff !== 0 ? diff : a.localeCompare(b);
-  });
+  return Array.from(priorityByIp.entries()).sort((a, b) => a[1] !== b[1] ? a[1] - b[1] : a[0].localeCompare(b[0])).map(([ip]) => ip);
+}
+function isLoopbackHostname(rawHostname) {
+  const host = rawHostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  return !host || host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "0.0.0.0" || host.startsWith("127.") || host.endsWith(".localhost");
+}
+function resolveSmartphoneBaseOrigin(params) {
+  const { requestOrigin, publicAppUrl, lanIps, port } = params;
+  if (typeof publicAppUrl === "string" && publicAppUrl.trim()) {
+    try {
+      const parsed = new URL(publicAppUrl.trim());
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return parsed.origin;
+      }
+    } catch {
+    }
+  }
+  let parsedReqOrigin = null;
+  if (typeof requestOrigin === "string" && requestOrigin.trim()) {
+    try {
+      const parsed = new URL(requestOrigin.trim());
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        parsedReqOrigin = parsed;
+      }
+    } catch {
+    }
+  }
+  if (parsedReqOrigin && !isLoopbackHostname(parsedReqOrigin.hostname)) {
+    return parsedReqOrigin.origin;
+  }
+  if (lanIps.length > 0) {
+    return `http://${lanIps[0]}:${port}`;
+  }
+  return parsedReqOrigin?.origin || `http://localhost:${port}`;
 }
 function formatLanStartupBanner(port, lanIps, isProd) {
   const modeLabel = isProd ? "Produzione (LAN)" : "Sviluppo";
@@ -38940,6 +39159,19 @@ async function startServer() {
     if (f && l) return `${f} ${l.charAt(0).toUpperCase()}.`;
     return f || l || "Cliente";
   };
+  const getSmartphoneBaseOrigin = (reqObj) => {
+    const forwardedProto = String(reqObj.headers["x-forwarded-proto"] || "").split(",")[0]?.trim();
+    const proto = forwardedProto === "https" || forwardedProto === "http" ? forwardedProto : reqObj.protocol || "http";
+    const forwardedHost = String(reqObj.headers["x-forwarded-host"] || "").split(",")[0]?.trim();
+    const host = forwardedHost || reqObj.get("host") || `127.0.0.1:${PORT}`;
+    const lanIps = extractLanIpv4Addresses(os5.networkInterfaces());
+    return resolveSmartphoneBaseOrigin({
+      requestOrigin: `${proto}://${host}`,
+      publicAppUrl: process.env.PUBLIC_APP_URL,
+      lanIps,
+      port: PORT
+    });
+  };
   app.post("/api/repairs/:id/signature-session", requireAuth, (req, res) => {
     pruneSignatureSessions();
     const repair = db.getData().repairs.find((r) => r.id === req.params.id);
@@ -38967,7 +39199,8 @@ async function startServer() {
       token: record.token,
       repairId: record.repairId,
       ticketNumber: repair.ticketNumber,
-      expiresAt: record.expiresAt
+      expiresAt: record.expiresAt,
+      mobileOrigin: getSmartphoneBaseOrigin(req)
     });
   });
   const PRINT_SESSION_TTL_MS = 10 * 60 * 1e3;
@@ -39148,7 +39381,8 @@ async function startServer() {
       token: record.token,
       operatorId: record.operatorId,
       operatorName: record.operatorName,
-      expiresAt: record.expiresAt
+      expiresAt: record.expiresAt,
+      mobileOrigin: getSmartphoneBaseOrigin(req)
     });
   });
   app.get("/api/operators/signature-session/:token", requireAuth, requireAdmin, (req, res) => {
@@ -39219,7 +39453,8 @@ async function startServer() {
       usedPurchaseId: record.usedPurchaseId,
       sellerName: resolvedSellerName,
       deviceLabel: resolvedDeviceLabel,
-      expiresAt: record.expiresAt
+      expiresAt: record.expiresAt,
+      mobileOrigin: getSmartphoneBaseOrigin(req)
     });
   });
   app.get("/api/used-purchases/signature-session/:token", requireAuth, (req, res) => {
@@ -39500,7 +39735,8 @@ async function startServer() {
       ticketNumber: repair.ticketNumber,
       expiresAt: record.expiresAt,
       existingCount,
-      maxPhotos: MAX_DEVICE_PHOTOS
+      maxPhotos: MAX_DEVICE_PHOTOS,
+      mobileOrigin: getSmartphoneBaseOrigin(req)
     });
   });
   app.get("/api/repairs/:id/photo-session/:token", requireAuth, (req, res) => {
@@ -39576,7 +39812,8 @@ async function startServer() {
       target: record.target,
       expiresAt: record.expiresAt,
       existingCount,
-      maxPhotos: MAX_USED_PURCHASE_DOCUMENTS
+      maxPhotos: MAX_USED_PURCHASE_DOCUMENTS,
+      mobileOrigin: getSmartphoneBaseOrigin(req)
     });
   });
   app.get("/api/used-purchases/document-session/:token", requireAuth, (req, res) => {
@@ -39958,7 +40195,8 @@ async function startServer() {
           token: rec.token,
           repairId: rec.repairId,
           ticketNumber: repair.ticketNumber,
-          expiresAt: rec.expiresAt
+          expiresAt: rec.expiresAt,
+          mobileOrigin: getSmartphoneBaseOrigin(req)
         });
         return;
       }
@@ -39975,7 +40213,8 @@ async function startServer() {
       token: record.token,
       repairId: record.repairId,
       ticketNumber: repair.ticketNumber,
-      expiresAt: record.expiresAt
+      expiresAt: record.expiresAt,
+      mobileOrigin: getSmartphoneBaseOrigin(req)
     });
   });
   app.get("/api/public/aesthetic-proof/:token", (req, res) => {
@@ -40985,8 +41224,42 @@ async function startServer() {
         technicianName: resolvedTech?.technicianName || repair.assignedOperator || req.operator?.displayName
       });
       const jobTitle = `${meta.title} ${repair.ticketNumber}`;
-      const result = await sendPdfToSystemPrinter(pdfBytes, effectiveProfile, jobTitle);
-      res.json(result);
+      let tempElectronToken = null;
+      let electronUrl;
+      if (process.env.ELECTRON_PRINT_BRIDGE === "1") {
+        prunePrintSessions();
+        tempElectronToken = crypto9.randomBytes(24).toString("base64url");
+        const nowMs = Date.now();
+        printSessions.set(tempElectronToken, {
+          token: tempElectronToken,
+          repairId: repair.id,
+          mode: meta.mode,
+          operatorId: req.operator?.operatorId,
+          createdAt: nowMs,
+          expiresAt: nowMs + 2 * 60 * 1e3
+        });
+        const params = new URLSearchParams({
+          printToken: tempElectronToken,
+          paperFormat: effectiveProfile.paperFormat,
+          autoFit: effectiveProfile.autoFitSinglePage ? "1" : "0",
+          includeConditions: effectiveProfile.includeConditions ? "1" : "0",
+          silentElectron: "1"
+        });
+        electronUrl = `http://127.0.0.1:${PORT}/?${params.toString()}`;
+      }
+      try {
+        const result = await sendPdfToSystemPrinter(
+          pdfBytes,
+          effectiveProfile,
+          jobTitle,
+          electronUrl ? { url: electronUrl } : void 0
+        );
+        res.json(result);
+      } finally {
+        if (tempElectronToken) {
+          printSessions.delete(tempElectronToken);
+        }
+      }
     } catch {
       res.status(500).json({ error: "Errore durante la preparazione della stampa diretta." });
     }
@@ -41002,7 +41275,7 @@ async function startServer() {
       const savedProfile = getPrintProfileForDocument(data.settings, body.profileKey);
       const effectiveProfile = body.profile && typeof body.profile === "object" ? normalizePrintProfileConfig(body.profile, savedProfile) : savedProfile;
       const meta = PRINT_PROFILE_META[body.profileKey];
-      const pdfBytes = generatePrinterTestPagePdf({
+      const testPayload = {
         profileKey: body.profileKey,
         profileLabel: meta.title,
         groupLabel: meta.groupLabel,
@@ -41012,11 +41285,14 @@ async function startServer() {
           shopAddress: data.settings.shopAddress,
           shopPhone: data.settings.shopPhone
         }
-      });
+      };
+      const pdfBytes = generatePrinterTestPagePdf(testPayload);
+      const testHtml = process.env.ELECTRON_PRINT_BRIDGE === "1" ? buildPrinterTestPageHtml(testPayload) : void 0;
       const result = await sendPdfToSystemPrinter(
         pdfBytes,
         effectiveProfile,
-        `Prova Stampa - ${meta.groupLabel} ${meta.title}`
+        `Prova Stampa - ${meta.groupLabel} ${meta.title}`,
+        testHtml ? { html: testHtml } : void 0
       );
       res.json(result);
     } catch {

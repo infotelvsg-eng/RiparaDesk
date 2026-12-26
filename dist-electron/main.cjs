@@ -24,9 +24,11 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 // electron/main.ts
 var import_electron = require("electron");
 var import_node_child_process = require("node:child_process");
+var import_node_crypto = __toESM(require("node:crypto"), 1);
 var import_node_fs = __toESM(require("node:fs"), 1);
 var import_node_http = __toESM(require("node:http"), 1);
 var import_node_net = __toESM(require("node:net"), 1);
+var import_node_os = __toESM(require("node:os"), 1);
 var import_node_path = __toESM(require("node:path"), 1);
 var import_electron_updater = require("electron-updater");
 
@@ -193,6 +195,7 @@ async function startEmbeddedServer() {
     env: {
       ...process.env,
       ELECTRON_RUN_AS_NODE: "1",
+      ELECTRON_PRINT_BRIDGE: "1",
       NODE_ENV: "production",
       PORT: String(port),
       NAS_DB_DIR: dataDir,
@@ -201,6 +204,33 @@ async function startEmbeddedServer() {
     }
   });
   serverProcess = child;
+  child.on("message", (rawMsg) => {
+    if (!rawMsg || typeof rawMsg !== "object") return;
+    const msg = rawMsg;
+    if (msg.type !== "electron-print-job" || !msg.requestId) return;
+    const requestId = msg.requestId;
+    void executeElectronSilentPrint({
+      url: typeof msg.url === "string" ? msg.url : void 0,
+      html: typeof msg.html === "string" ? msg.html : void 0,
+      printerName: typeof msg.printerName === "string" ? msg.printerName : "",
+      copies: typeof msg.copies === "number" ? msg.copies : 1,
+      paperFormat: msg.paperFormat === "thermal80mm" ? "thermal80mm" : "a4",
+      orientation: msg.orientation === "landscape" ? "landscape" : "portrait"
+    }).then((result) => {
+      if (child.connected) {
+        child.send({ type: "electron-print-result", requestId, ...result });
+      }
+    }).catch((err) => {
+      if (child.connected) {
+        child.send({
+          type: "electron-print-result",
+          requestId,
+          ok: false,
+          error: err instanceof Error ? err.message : "Errore stampa silenziosa Electron."
+        });
+      }
+    });
+  });
   child.stdout?.on("data", (chunk) => {
     const text = String(chunk).trim();
     if (text) console.log(`[RiparaDesk Server] ${text}`);
@@ -238,6 +268,133 @@ ${text}`.slice(-2e3);
     earlyExitPromise
   ]);
   return port;
+}
+async function executeElectronSilentPrint(job) {
+  const isThermal = job.paperFormat === "thermal80mm";
+  const copies = Math.min(10, Math.max(1, Math.round(job.copies || 1)));
+  let tempHtmlPath = null;
+  let printWin = null;
+  try {
+    printWin = new import_electron.BrowserWindow({
+      show: false,
+      width: isThermal ? 320 : 920,
+      height: 1120,
+      backgroundColor: "#ffffff",
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webSecurity: true
+      }
+    });
+    if (job.url) {
+      if (!isSameLocalAppOrigin(job.url, activeServerPort)) {
+        return { ok: false, error: "Origine URL di stampa non consentita." };
+      }
+      await printWin.loadURL(job.url);
+      const deadline = Date.now() + 9e3;
+      while (Date.now() < deadline) {
+        if (printWin.isDestroyed()) {
+          return { ok: false, error: "Finestra di stampa chiusa inattesamente." };
+        }
+        const state = await printWin.webContents.executeJavaScript(
+          '({ ready: document.documentElement.dataset.electronPrintReady === "true", err: document.documentElement.dataset.electronPrintError || "" })'
+        );
+        if (state?.err) {
+          return { ok: false, error: state.err };
+        }
+        if (state?.ready) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 80));
+      }
+    } else if (job.html) {
+      tempHtmlPath = import_node_path.default.join(
+        import_node_os.default.tmpdir(),
+        `riparadesk-print-${Date.now()}-${import_node_crypto.default.randomBytes(6).toString("hex")}.html`
+      );
+      import_node_fs.default.writeFileSync(tempHtmlPath, job.html, "utf8");
+      await printWin.loadFile(tempHtmlPath);
+      await new Promise((r) => setTimeout(r, 150));
+    } else {
+      return { ok: false, error: "Contenuto di stampa mancante." };
+    }
+    if (!isThermal && job.orientation === "landscape") {
+      await printWin.webContents.insertCSS("@page { size: A4 landscape !important; margin: 8mm !important; }");
+    }
+    const availablePrinters = await printWin.webContents.getPrintersAsync();
+    const requested = job.printerName.trim();
+    let resolvedDeviceName = requested;
+    if (requested) {
+      const exact = availablePrinters.find(
+        (p) => p.name === requested || p.displayName === requested
+      );
+      const ciMatch = exact || availablePrinters.find(
+        (p) => p.name.toLowerCase() === requested.toLowerCase() || (p.displayName || "").toLowerCase() === requested.toLowerCase()
+      );
+      if (ciMatch) {
+        resolvedDeviceName = ciMatch.name;
+      }
+    }
+    let pageSize = "A4";
+    if (isThermal) {
+      let measuredHeightPx = 600;
+      try {
+        const rawH = await printWin.webContents.executeJavaScript(
+          "Math.max(document.body?.scrollHeight || 0, document.documentElement?.scrollHeight || 0)"
+        );
+        if (typeof rawH === "number" && Number.isFinite(rawH) && rawH > 80) {
+          measuredHeightPx = rawH;
+        }
+      } catch {
+      }
+      const heightMicrons = Math.max(
+        8e4,
+        Math.min(2e6, Math.ceil(measuredHeightPx * 264.583) + 12e3)
+      );
+      pageSize = { width: 8e4, height: heightMicrons };
+    }
+    const printOptions = {
+      silent: true,
+      printBackground: true,
+      copies,
+      landscape: !isThermal && job.orientation === "landscape",
+      pageSize,
+      margins: { marginType: "none" },
+      ...resolvedDeviceName ? { deviceName: resolvedDeviceName } : {}
+    };
+    const printResult = await new Promise((resolve) => {
+      const safetyTimer = setTimeout(() => {
+        resolve({ ok: false, error: "Timeout durante l\u2019invio della stampa alla stampante." });
+      }, 2e4);
+      printWin.webContents.print(printOptions, (success, failureReason) => {
+        clearTimeout(safetyTimer);
+        if (success) {
+          resolve({ ok: true });
+        } else {
+          resolve({
+            ok: false,
+            error: failureReason || "Stampa silenziosa rifiutata dal driver della stampante."
+          });
+        }
+      });
+    });
+    return {
+      ok: printResult.ok,
+      printerName: resolvedDeviceName || requested || "Stampante predefinita",
+      error: printResult.error
+    };
+  } finally {
+    if (printWin && !printWin.isDestroyed()) {
+      printWin.destroy();
+    }
+    if (tempHtmlPath) {
+      try {
+        if (import_node_fs.default.existsSync(tempHtmlPath)) import_node_fs.default.unlinkSync(tempHtmlPath);
+      } catch {
+      }
+    }
+  }
 }
 async function stopEmbeddedServer() {
   const proc = serverProcess;

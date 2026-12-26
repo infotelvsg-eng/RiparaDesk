@@ -92,7 +92,7 @@ export function QrSignatureSection({
     setCopiedLink(false);
     try {
       const session = await api.createSignatureSession(repairId);
-      const url = new URL(window.location.origin);
+      const url = new URL(session.mobileOrigin || window.location.origin);
       url.searchParams.set('signToken', session.token);
       const fullUrl = url.toString();
       const qrDataUrl = await QRCode.toDataURL(fullUrl, {

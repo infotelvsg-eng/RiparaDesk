@@ -292,7 +292,7 @@ export function AppSettingsModal({
           ? { operatorId: target.operatorId, operatorName: target.operatorName }
           : { operatorName: target.operatorName }
       );
-      const url = new URL(window.location.origin);
+      const url = new URL(session.mobileOrigin || window.location.origin);
       url.searchParams.set('signToken', session.token);
       const fullUrl = url.toString();
       const qrDataUrl = await QRCode.toDataURL(fullUrl, {

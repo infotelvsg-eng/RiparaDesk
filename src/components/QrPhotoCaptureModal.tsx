@@ -69,7 +69,7 @@ export function QrPhotoCaptureModal({
     setCopiedLink(false);
     try {
       const session = await api.createPhotoSession(repairId, target);
-      const url = new URL(window.location.origin);
+      const url = new URL(session.mobileOrigin || window.location.origin);
       url.searchParams.set('photoToken', session.token);
       const fullUrl = url.toString();
       const qrDataUrl = await QRCode.toDataURL(fullUrl, {
